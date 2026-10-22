@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 复选框可见方框：12x12，1.5px 描边，2dp 圆角；可见尺寸不准再放大（Design.md） -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="@android:color/transparent" />
+    <stroke android:width="1.5px" android:color="?attr/cCheck" />
+    <corners android:radius="2dp" />
+</shape>

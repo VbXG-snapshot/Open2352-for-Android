@@ -1,0 +1,106 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 曲目行：序号(40dp) + 曲名 + 编辑键(16px 图标) + 时长；下方 14dp 高的单曲进度条槽。
+     根节点 paddingEnd=8dp 把滚动条区让出来，内容右缘对齐 边距 inset（Design.md）。 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:orientation="vertical"
+    android:paddingEnd="8dp">
+
+    <View
+        android:layout_width="match_parent"
+        android:layout_height="1px"
+        android:background="?attr/cBorder" />
+
+    <FrameLayout
+        android:layout_width="match_parent"
+        android:layout_height="48dp">
+
+        <LinearLayout
+            android:id="@+id/row_content"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
+
+            <TextView
+                android:id="@+id/track_idx"
+                android:layout_width="40dp"
+                android:layout_height="wrap_content"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:textColor="?attr/cMuted"
+                android:textSize="12sp" />
+
+            <org.open2352.player.ui.MarqueeTextView
+                android:id="@+id/track_name"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="4dp"
+                android:layout_weight="1"
+                android:ellipsize="end"
+                android:singleLine="true"
+                android:textColor="?attr/cName"
+                android:textSize="15sp" />
+
+            <org.open2352.player.ui.IconRippleButton
+                android:id="@+id/track_edit"
+                android:layout_width="28dp"
+                android:layout_height="48dp"
+                android:layout_marginEnd="6dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless">
+
+                <ImageView android:importantForAccessibility="no"
+                    android:layout_width="16dp"
+                    android:layout_height="16dp"
+                    android:layout_gravity="end|center_vertical"
+                    android:src="@drawable/ic_edit"
+                    android:tint="?attr/cMuted" />
+            </org.open2352.player.ui.IconRippleButton>
+
+            <TextView
+                android:id="@+id/track_dur"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="?attr/cMuted"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- 抓轨勾选：44dp 点按区，可见方框 12dp，压在序号区上 -->
+        <FrameLayout
+            android:id="@+id/track_pick"
+            android:layout_width="44dp"
+            android:layout_height="match_parent"
+            android:visibility="gone">
+
+            <FrameLayout
+                android:id="@+id/track_box"
+                android:layout_width="12dp"
+                android:layout_height="12dp"
+                android:layout_gravity="start|center_vertical"
+                android:background="@drawable/box_outline">
+
+                <ImageView android:importantForAccessibility="no"
+                    android:id="@+id/track_check"
+                    android:layout_width="9dp"
+                    android:layout_height="9dp"
+                    android:layout_gravity="center"
+                    android:src="@drawable/ic_check"
+                    android:visibility="gone" />
+            </FrameLayout>
+        </FrameLayout>
+    </FrameLayout>
+
+    <!-- 单曲抓轨进度：3dp 条贴在 14dp 槽的顶部，拉满行宽 -->
+    <FrameLayout
+        android:id="@+id/track_bar_wrap"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:visibility="gone">
+
+        <org.open2352.player.ui.BarView
+            android:id="@+id/track_bar"
+            android:layout_width="match_parent"
+            android:layout_height="3dp" />
+    </FrameLayout>
+</LinearLayout>

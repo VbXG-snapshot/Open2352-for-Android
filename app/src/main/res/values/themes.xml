@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 暗色为基准主题；亮色覆写同一组槽位。手动切换在 MainActivity 里 setTheme -->
+    <style name="Theme.Open2352" parent="android:Theme.Material.NoActionBar">
+        <item name="android:windowBackground">@color/c_bg_dark</item>
+        <item name="cBg">@color/c_bg_dark</item>
+        <item name="cSurface">@color/c_surface_dark</item>
+        <item name="cSurface2">@color/c_surface2_dark</item>
+        <item name="cFg">@color/c_fg_dark</item>
+        <item name="cMuted">@color/c_muted_dark</item>
+        <item name="cBorder">@color/c_border_dark</item>
+        <item name="cName">@color/c_name_dark</item>
+        <item name="cCheck">@color/c_check_dark</item>
+        <item name="cScroll">@color/c_scroll_dark</item>
+        <item name="cGesture">@color/c_gesture_dark</item>
+        <item name="cWell">@color/c_well_dark</item>
+    </style>
+
+    <style name="Theme.Open2352.Light">
+        <item name="android:windowBackground">@color/c_bg_light</item>
+        <item name="cBg">@color/c_bg_light</item>
+        <item name="cSurface">@color/c_surface_light</item>
+        <item name="cSurface2">@color/c_surface2_light</item>
+        <item name="cFg">@color/c_fg_light</item>
+        <item name="cMuted">@color/c_muted_light</item>
+        <item name="cBorder">@color/c_border_light</item>
+        <item name="cName">@color/c_name_light</item>
+        <item name="cCheck">@color/c_check_light</item>
+        <item name="cScroll">@color/c_scroll_light</item>
+        <item name="cGesture">@color/c_gesture_light</item>
+        <item name="cWell">@color/c_well_light</item>
+    </style>
+</resources>

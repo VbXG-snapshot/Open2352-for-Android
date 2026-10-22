@@ -1,0 +1,248 @@
+// SPDX-License-Identifier: Apache-2.0
+#include "open2352/playback.hpp"
+#include "open2352/alignment.hpp"
+#include <algorithm>
+#include <limits>
+namespace open2352 {
+PlaybackSession::PlaybackSession(AudioRange audio, ReadSession &reader, SharedBudget &budget,
+                                 const MonotonicClock &clock, const Cancellation &cancellation)
+    : audio_(audio), reader_(reader), budget_(budget), clock_(clock), cancellation_(cancellation) {}
+PlaybackSession::~PlaybackSession() {
+    reset();
+}
+void PlaybackSession::reset() noexcept {
+    next_.reset();
+    paused_ = false;
+    destroy_pcm(history_, budget_);
+    history_displacement_ = 0;
+    position_unverified_ = false;
+}
+PlaybackRead PlaybackSession::read(ReadBackend &backend, AudioRange payload, SectorCount queued,
+                                   MonotonicDeadline exhaustion) {
+    PlaybackRead result;
+    const ByteCount scratch{32768};
+    if (!budget_.reserve(scratch)) {
+        result.paused = paused_ = true;
+        result.response.error = ReadError::MemoryLimit;
+        return result;
+    }
+    struct ScratchGuard {
+        SharedBudget &budget;
+        ByteCount charge;
+        ~ScratchGuard() {
+            budget.release(charge);
+        }
+    } scratch_guard{budget_, scratch};
+    if (paused_) {
+        result.paused = true;
+        result.response.error = ReadError::RecoveryLimit;
+        return result;
+    }
+    if (!contains(audio_, payload) || !PlaybackPolicy{}.accepts_queue(queued)) {
+        result.response.error = ReadError::InvalidRange;
+        result.paused = paused_ = true;
+        return result;
+    }
+    if (next_ && next_->value != payload.begin.value)
+        reset();
+    const AudioRange request{
+        {std::max(audio_.begin.value, payload.begin.value - 4)},
+        {payload.end.value > audio_.end.value - 4 ? audio_.end.value : payload.end.value + 4}};
+    const auto first =
+        static_cast<std::size_t>(payload.begin.value - request.begin.value) * bytes_per_sector;
+    const auto bytes = *pcm_bytes(payload);
+    const auto recovery_deadline =
+        exhaustion.milliseconds >= 100 ? exhaustion.milliseconds - 100 : 0;
+    // One logical operation owns this deadline; retries must never refresh it.
+    const auto started = clock_.now_ms();
+    // A reset with an empty queue is acquiring audio, not feeding a running
+    // stream. Allow a bounded seek/spin-up command without adding any retries.
+    const std::int64_t acquisition_ms = !next_ && queued.value == 0 ? 5000 : 1000;
+    const auto startup_deadline =
+        started > std::numeric_limits<std::int64_t>::max() - acquisition_ms
+            ? std::numeric_limits<std::int64_t>::max()
+            : started + acquisition_ms;
+    // Once buffered, use the actual starvation boundary rather than an unrelated
+    // one-second cap. Keep 100ms for publication; retries share this same deadline.
+    const auto operation_deadline = std::max(startup_deadline, recovery_deadline);
+    // Playback starvation must not abandon an otherwise progressing BOT transaction.
+    // This fixed operation budget is never renewed by fragmented I/O or retries.
+    const auto transport_deadline =
+        started > std::numeric_limits<std::int64_t>::max() - PlaybackPolicy::transport_operation_ms
+            ? std::numeric_limits<std::int64_t>::max()
+            : started + PlaybackPolicy::transport_operation_ms;
+    ReadResponse silent_candidate;
+    struct CandidateGuard {
+        ReadResponse &response;
+        SharedBudget &budget;
+        ~CandidateGuard() { destroy_pcm(response, budget); }
+    } candidate_guard{silent_candidate, budget_};
+    bool nominal_recovery_allowed = true;
+    for (std::uint32_t attempt = 0; attempt < 3; ++attempt) {
+        if (attempt != 0) {
+            if (queued.value == 0 || clock_.now_ms() >= recovery_deadline)
+                break;
+            const auto status = budget_.consume_recovery(cancellation_);
+            if (status != ReadError::None) {
+                result.response.error = status;
+                break;
+            }
+            ++result.additional_reads;
+        }
+        const MonotonicDeadline deadline{
+            std::min({budget_.deadline().milliseconds, operation_deadline,
+                      attempt == 0 ? operation_deadline : recovery_deadline})};
+        const auto publication_status = [&]() {
+            const auto status = budget_.status(cancellation_);
+            return status != ReadError::None                  ? status
+                   : clock_.now_ms() >= deadline.milliseconds ? ReadError::Deadline
+                                                              : ReadError::None;
+        };
+        const MonotonicDeadline command_deadline{
+            std::min(budget_.deadline().milliseconds, transport_deadline)};
+        result.response = reader_.read_once(backend, request, attempt, 0, command_deadline);
+        if (result.response.error == ReadError::None) {
+            const auto status = publication_status();
+            if (status != ReadError::None) {
+                destroy_pcm(result.response, budget_);
+                result.response.error = status;
+                break;
+            }
+        }
+        bool confirmed_nominal = false;
+        if (!silent_candidate.pcm.empty()) {
+            if (result.response.error != ReadError::None)
+                break;
+            bool equal = silent_candidate.pcm.size() == result.response.pcm.size();
+            for (std::size_t i = 0; equal && i < result.response.pcm.size(); ++i) {
+                if (i % (4 * budget_.comparison_interval()) == 0) {
+                    const auto status = publication_status();
+                    if (status != ReadError::None) {
+                        result.response.error = status;
+                        equal = false;
+                        break;
+                    }
+                }
+                equal = silent_candidate.pcm[i] == result.response.pcm[i];
+            }
+            if (!equal) {
+                if (result.response.error == ReadError::None)
+                    result.response.error = ReadError::Protocol;
+                destroy_pcm(result.response, budget_);
+                break; // A disagreement cannot be outvoted by a later reread.
+            }
+            confirmed_nominal = true;
+            destroy_pcm(silent_candidate, budget_);
+        }
+        bool retain_silent_candidate = false;
+        bool seam_matches = result.response.error == ReadError::None;
+        std::int32_t displacement = 0;
+        if (seam_matches && next_) {
+            const auto old_range = history_.observation.requested_range;
+            const AudioRange overlap{{std::max(old_range.begin.value, request.begin.value)},
+                                     {std::min(old_range.end.value, request.end.value)}};
+            const AudioRange anchor_payload{{overlap.begin.value + 2}, {overlap.end.value - 2}};
+            const auto aligned =
+                align_pcm(history_.pcm, old_range, result.response.pcm, request, anchor_payload,
+                          588, cancellation_, budget_.comparison_interval(), &clock_, deadline);
+            displacement = aligned.shift_frames + history_displacement_;
+            seam_matches = aligned.acceptable && aligned.overlap_equal;
+            if (aligned.error != ReadError::None)
+                result.response.error = aligned.error;
+            if (!seam_matches && nominal_recovery_allowed && aligned.error == ReadError::None &&
+                !aligned.acceptable && !aligned.differences && !aligned.single_sided) {
+                const auto old_first = (overlap.begin.value - old_range.begin.value) * bytes_per_sector;
+                const auto new_first = (overlap.begin.value - request.begin.value) * bytes_per_sector;
+                const auto count = (overlap.end.value - overlap.begin.value) * bytes_per_sector;
+                // The end of the ACTUAL previously published mapped payload must
+                // be strictly inside the proved zero interval, not merely its LBA.
+                const auto boundary = (payload.begin.value - old_range.begin.value) * bytes_per_sector +
+                                      history_displacement_ * 4LL;
+                bool zero = count > 0 && old_first >= 0 && new_first >= 0 &&
+                    boundary > old_first && boundary < old_first + count &&
+                    static_cast<std::uint64_t>(old_first + count) <= history_.pcm.size() &&
+                    static_cast<std::uint64_t>(new_first + count) <= result.response.pcm.size();
+                for (std::int64_t i = 0; zero && i < count; ++i) {
+                    if (i % (4 * budget_.comparison_interval()) == 0) {
+                        const auto status = publication_status();
+                        if (status != ReadError::None) {
+                            result.response.error = status;
+                            zero = false;
+                            break;
+                        }
+                    }
+                    zero = history_.pcm[static_cast<std::size_t>(old_first + i)] == 0 &&
+                           result.response.pcm[static_cast<std::size_t>(new_first + i)] == 0;
+                }
+                retain_silent_candidate = zero;
+                if (zero && confirmed_nominal) {
+                    seam_matches = true;
+                    displacement = 0; // Explicitly abandon old origin, without claiming position.
+                }
+            }
+            if (!seam_matches && !retain_silent_candidate)
+                nominal_recovery_allowed = false;
+        }
+        const auto mapped = static_cast<std::int64_t>(first) + displacement * 4LL;
+        seam_matches =
+            seam_matches && mapped >= 0 &&
+            static_cast<std::uint64_t>(mapped) + bytes.value <= result.response.pcm.size();
+        if (seam_matches) {
+            const auto charge = result.response.memory_charge;
+            if (!budget_.reserve(charge)) {
+                destroy_pcm(result.response, budget_);
+                result.response.error = ReadError::MemoryLimit;
+                break;
+            }
+            ReadResponse saved;
+            try {
+                saved.pcm = result.response.pcm;
+#ifdef OPEN2352_COPY_CHECKPOINT
+                OPEN2352_COPY_CHECKPOINT(saved, budget_);
+#endif
+            } catch (...) {
+                std::vector<std::uint8_t>().swap(saved.pcm);
+                budget_.release(charge);
+                destroy_pcm(result.response, budget_);
+                result.response.error = ReadError::MemoryLimit;
+                break;
+            }
+            saved.memory_charge = charge;
+            saved.observation = result.response.observation;
+            auto &pcm = result.response.pcm;
+            std::move(pcm.begin() + mapped,
+                      pcm.begin() + mapped + static_cast<std::ptrdiff_t>(bytes.value), pcm.begin());
+            pcm.resize(static_cast<std::size_t>(bytes.value));
+            const auto status = publication_status();
+            if (status != ReadError::None) {
+                destroy_pcm(saved, budget_);
+                destroy_pcm(result.response, budget_);
+                result.response.error = status;
+                break;
+            }
+            destroy_pcm(history_, budget_);
+            history_ = std::move(saved);
+            history_displacement_ = displacement;
+            next_ = payload.end;
+            position_unverified_ = position_unverified_ || confirmed_nominal;
+            result.position_unverified = position_unverified_;
+            return result;
+        }
+        if (retain_silent_candidate && result.response.error == ReadError::None) {
+            silent_candidate = std::move(result.response);
+            result.response = {};
+            result.response.error = ReadError::Protocol;
+            continue;
+        }
+        const auto error = result.response.error;
+        destroy_pcm(result.response, budget_);
+        if (error != ReadError::None && error != ReadError::Medium &&
+            error != ReadError::ShortRead && error != ReadError::Timeout)
+            break;
+        if (error == ReadError::None)
+            result.response.error = ReadError::Protocol;
+    }
+    result.paused = paused_ = true;
+    return result;
+}
+} // namespace open2352

@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: Apache-2.0
+cmake_minimum_required(VERSION 3.22.1)
+project(Open2352Android LANGUAGES CXX)
+set(BUILD_TESTING OFF CACHE BOOL "Host-only tests" FORCE)
+add_subdirectory(../../../../native/cdda_secure ${CMAKE_CURRENT_BINARY_DIR}/core)
+set_target_properties(cdda_secure PROPERTIES POSITION_INDEPENDENT_CODE ON)
+add_library(open2352_secure_jni SHARED secure_jni.cpp)
+target_compile_features(open2352_secure_jni PRIVATE cxx_std_17)
+target_compile_options(open2352_secure_jni PRIVATE -Wall -Wextra -Wpedantic -Werror)
+target_link_options(open2352_secure_jni PRIVATE -Wl,-z,max-page-size=16384)
+target_link_libraries(open2352_secure_jni PRIVATE Open2352::cdda_secure)

@@ -1,0 +1,258 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 抓轨卡片：从抓轨键位置圆形揭开（MD 1.0），底用 卡片底色 -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:layout_width="match_parent"
+    android:layout_height="wrap_content"
+    android:background="@drawable/bg_card"
+    android:elevation="24dp"
+    android:orientation="vertical">
+
+    <TextView
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:paddingStart="24dp"
+        android:paddingEnd="24dp"
+        android:paddingTop="24dp"
+        android:fontFamily="sans-serif-medium"
+        android:text="@string/rip_dialog_title"
+        android:textColor="?attr/cFg"
+        android:textSize="20sp" />
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:orientation="vertical"
+        android:paddingStart="24dp"
+        android:paddingEnd="24dp"
+        android:paddingTop="16dp"
+        android:paddingBottom="8dp">
+
+        <!-- 格式 -->
+        <LinearLayout
+            android:id="@+id/spin_format"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/spin_format_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="2dp"
+                android:text="@string/rip_spin_format"
+                android:textColor="?attr/cMuted"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:id="@+id/spin_format_btn"
+                android:layout_width="match_parent"
+                android:layout_height="32dp"
+                android:importantForAccessibility="yes"
+                android:background="@drawable/field_bg"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingBottom="4dp">
+
+                <TextView
+                    android:id="@+id/spin_format_value"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:singleLine="true"
+                    android:importantForAccessibility="no"
+                    android:textColor="?attr/cFg"
+                    android:textSize="16sp" />
+
+                <ImageView android:importantForAccessibility="no"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:src="@drawable/ic_caret"
+                    android:tint="?attr/cMuted" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- 抓轨速度 -->
+        <LinearLayout
+            android:id="@+id/spin_speed"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/spin_speed_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="2dp"
+                android:text="@string/rip_spin_speed"
+                android:textColor="?attr/cMuted"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:id="@+id/spin_speed_btn"
+                android:layout_width="match_parent"
+                android:layout_height="32dp"
+                android:importantForAccessibility="yes"
+                android:background="@drawable/field_bg"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingBottom="4dp">
+
+                <TextView
+                    android:id="@+id/spin_speed_value"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:singleLine="true"
+                    android:importantForAccessibility="no"
+                    android:textColor="?attr/cFg"
+                    android:textSize="16sp" />
+
+                <ImageView android:importantForAccessibility="no"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:src="@drawable/ic_caret"
+                    android:tint="?attr/cMuted" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- 压缩比率 -->
+        <LinearLayout
+            android:id="@+id/spin_compress"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:orientation="vertical">
+
+            <TextView
+                android:id="@+id/spin_compress_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="2dp"
+                android:text="@string/rip_spin_compress"
+                android:textColor="?attr/cMuted"
+                android:textSize="12sp" />
+
+            <LinearLayout
+                android:id="@+id/spin_compress_btn"
+                android:layout_width="match_parent"
+                android:layout_height="32dp"
+                android:importantForAccessibility="yes"
+                android:background="@drawable/field_bg"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingBottom="4dp">
+
+                <TextView
+                    android:id="@+id/spin_compress_value"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:singleLine="true"
+                    android:importantForAccessibility="no"
+                    android:textColor="?attr/cFg"
+                    android:textSize="16sp" />
+
+                <ImageView android:importantForAccessibility="no"
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:src="@drawable/ic_caret"
+                    android:tint="?attr/cMuted" />
+            </LinearLayout>
+        </LinearLayout>
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="14dp"
+            android:orientation="vertical">
+            <TextView
+                android:id="@+id/spin_mode_label"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginBottom="2dp"
+                android:text="@string/rip_spin_mode"
+                android:textColor="?attr/cMuted"
+                android:textSize="12sp" />
+            <LinearLayout
+                android:id="@+id/spin_mode_btn"
+                android:layout_width="match_parent"
+                android:layout_height="32dp"
+                android:focusable="true"
+                android:importantForAccessibility="yes"
+                android:background="@drawable/field_bg"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingBottom="4dp">
+                <TextView
+                    android:id="@+id/spin_mode_value"
+                    android:tag="extraction-mode"
+                    android:singleLine="true"
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_weight="1"
+                    android:importantForAccessibility="no"
+                    android:textColor="?attr/cFg"
+                    android:textSize="16sp" />
+                <ImageView
+                    android:layout_width="24dp"
+                    android:layout_height="24dp"
+                    android:importantForAccessibility="no"
+                    android:src="@drawable/ic_caret"
+                    android:tint="?attr/cMuted" />
+            </LinearLayout>
+        </LinearLayout>
+    </LinearLayout>
+
+    <LinearLayout
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:gravity="center_vertical"
+        android:orientation="horizontal"
+        android:padding="8dp">
+
+        <TextView
+            android:id="@+id/rip_back"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:background="?android:attr/selectableItemBackground"
+            android:gravity="center"
+            android:minWidth="64dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:text="@string/btn_cancel"
+            android:textColor="@color/c_accent"
+            android:textSize="14sp" />
+
+        <Space
+            android:layout_width="0dp"
+            android:layout_height="wrap_content"
+            android:layout_weight="1" />
+
+        <TextView
+            android:id="@+id/rip_apply"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:background="?android:attr/selectableItemBackground"
+            android:gravity="center"
+            android:minWidth="64dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:text="@string/btn_apply"
+            android:textColor="@color/c_accent"
+            android:textSize="14sp" />
+
+        <TextView
+            android:id="@+id/rip_confirm"
+            android:layout_width="wrap_content"
+            android:layout_height="36dp"
+            android:layout_marginStart="8dp"
+            android:background="?android:attr/selectableItemBackground"
+            android:gravity="center"
+            android:minWidth="64dp"
+            android:paddingStart="8dp"
+            android:paddingEnd="8dp"
+            android:text="@string/btn_begin_rip"
+            android:textColor="@color/c_accent"
+            android:textSize="14sp" />
+    </LinearLayout>
+</LinearLayout>

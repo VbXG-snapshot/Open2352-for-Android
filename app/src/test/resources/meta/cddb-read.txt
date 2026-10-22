@@ -1,0 +1,10 @@
+210 entry follows
+# comment
+DTITLE= Artist / Alb
+DTITLE=um
+DYEAR= 2001 
+DGENRE= 
+TTITLE0= First 
+TTITLE1= 
+.
+TTITLE0=ignored

@@ -1,0 +1,13 @@
+# SPDX-License-Identifier: Apache-2.0
+cmake_minimum_required(VERSION 3.22)
+project(Open2352InstalledConsumer LANGUAGES CXX)
+find_package(Open2352Secure CONFIG REQUIRED)
+add_executable(installed_consumer ../../examples/backend_example.cpp)
+target_link_libraries(installed_consumer PRIVATE Open2352::cdda_secure)
+if(MSVC)
+    target_compile_options(installed_consumer PRIVATE /W4 /WX /permissive-)
+else()
+    target_compile_options(installed_consumer PRIVATE -Wall -Wextra -Wpedantic -Werror)
+endif()
+enable_testing()
+add_test(NAME installed_backend_example COMMAND installed_consumer)

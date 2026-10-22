@@ -1,0 +1,123 @@
+{
+  "module": "Open2352 native extraction",
+  "status": "Experimental. Hardware, platform compatibility and human source/license review remain incomplete.",
+  "per_file_inventory": [
+    {
+      "path": "include/open2352/cache_probe.hpp"
+    },
+    {
+      "path": "src/cache_probe.cpp"
+    },
+    {
+      "path": "tests/cache_probe_test.cpp"
+    },
+    {
+      "path": "tests/evidence_contract_test.cpp"
+    },
+    {
+      "path": "tests/inventory_test.cmake"
+    },
+    {
+      "path": "include/open2352/alignment.hpp"
+    },
+    {
+      "path": "include/open2352/cache_policy.hpp"
+    },
+    {
+      "path": "include/open2352/consensus.hpp"
+    },
+    {
+      "path": "include/open2352/extraction.hpp"
+    },
+    {
+      "path": "include/open2352/playback.hpp"
+    },
+    {
+      "path": "src/alignment.cpp"
+    },
+    {
+      "path": "src/cache_policy.cpp"
+    },
+    {
+      "path": "src/consensus.cpp"
+    },
+    {
+      "path": "src/scheduler.cpp"
+    },
+    {
+      "path": "src/playback.cpp"
+    },
+    {
+      "path": "tests/fault_matrix_test.cpp"
+    },
+    {
+      "path": "tests/alignment_test.cpp"
+    },
+    {
+      "path": "tests/cache_policy_test.cpp"
+    },
+    {
+      "path": "tests/consensus_test.cpp"
+    },
+    {
+      "path": "tests/scheduler_test.cpp"
+    },
+    {
+      "path": "tests/playback_test.cpp"
+    },
+    {
+      "path": ".clang-format"
+    },
+    {
+      "path": "CMakeLists.txt"
+    },
+    {
+      "path": "include/open2352/reader.hpp"
+    },
+    {
+      "path": "include/open2352/policy.hpp"
+    },
+    {
+      "path": "include/open2352/result.hpp"
+    },
+    {
+      "path": "include/open2352/session.hpp"
+    },
+    {
+      "path": "src/reader.cpp"
+    },
+    {
+      "path": "src/policy.cpp"
+    },
+    {
+      "path": "src/report.cpp"
+    },
+    {
+      "path": "tests/simulated_backend.hpp"
+    },
+    {
+      "path": "tests/simulated_backend.cpp"
+    },
+    {
+      "path": "tests/contract_test.cpp"
+    },
+    {
+      "path": "tests/review_test.cpp"
+    },
+    {
+      "path": "tests/consumer/CMakeLists.txt"
+    },
+    {
+      "path": "examples/backend_example.cpp"
+    },
+    {
+      "path": "README.md"
+    },
+    {
+      "path": "API.md"
+    },
+    {
+      "path": "source_manifest.json"
+    }
+  ]
+}

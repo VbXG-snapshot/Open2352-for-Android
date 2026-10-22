@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 主题可切换的颜色槽位，布局里用 ?attr/ 引用 -->
+    <attr name="cBg" format="color" />
+    <attr name="cSurface" format="color" />
+    <attr name="cSurface2" format="color" />
+    <attr name="cFg" format="color" />
+    <attr name="cMuted" format="color" />
+    <attr name="cBorder" format="color" />
+    <attr name="cName" format="color" />
+    <attr name="cCheck" format="color" />
+    <attr name="cScroll" format="color" />
+    <attr name="cGesture" format="color" />
+    <attr name="cWell" format="color" />
+</resources>

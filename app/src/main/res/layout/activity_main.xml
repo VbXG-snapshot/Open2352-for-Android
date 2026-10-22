@@ -1,0 +1,511 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Open2352 主屏：对齐 spindle-cd.html / Design.md 布局契约。
+     内容边距 边距 inset=28dp；曲目表滚动条占右内边距里的 8dp，不吃内容宽度。
+     文字弥散阴影与物体投影会溢出视图边界，整条祖先链都要关裁剪。 -->
+<FrameLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools"
+    android:id="@+id/screen"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="?attr/cBg"
+    android:clipChildren="false"
+    android:clipToPadding="false">
+
+    <org.open2352.player.ui.layout.AdaptivePlaybackLayout
+        android:id="@+id/screen_body"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent"
+        android:clipChildren="false"
+        android:clipToPadding="false"
+        android:orientation="vertical">
+
+        <!-- 顶栏：专辑名 / 应用名 + 设置 + 托盘键（读取/弹出） -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:clipChildren="false"
+            android:clipToPadding="false"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/inset"
+            android:paddingEnd="@dimen/inset"
+            android:paddingTop="8dp"
+            android:paddingBottom="12dp">
+
+            <org.open2352.player.ui.MarqueeTextView
+                android:id="@+id/app_title"
+                android:includeFontPadding="false"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:ellipsize="none"
+                android:singleLine="true"
+                android:textColor="?attr/cFg"
+                android:textSize="26sp" />
+
+            <org.open2352.player.ui.IconRippleButton
+                android:id="@+id/btn_settings"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/desc_settings">
+
+                <ImageView android:importantForAccessibility="no"
+                    android:layout_width="18dp"
+                    android:layout_height="18dp"
+                    android:layout_gravity="end|center_vertical"
+                    android:src="@drawable/ic_settings"
+                    android:tint="?attr/cFg" />
+            </org.open2352.player.ui.IconRippleButton>
+
+            <org.open2352.player.ui.IconRippleButton
+                android:id="@+id/btn_tray"
+                android:layout_width="48dp"
+                android:layout_height="48dp"
+                android:background="?android:attr/selectableItemBackgroundBorderless"
+                android:contentDescription="@string/desc_eject">
+
+                <ImageView android:importantForAccessibility="no"
+                    android:id="@+id/tray_icon"
+                    android:layout_width="22dp"
+                    android:layout_height="22dp"
+                    android:layout_gravity="end|center_vertical"
+                    android:src="@drawable/ic_tray_eject" />
+            </org.open2352.player.ui.IconRippleButton>
+        </LinearLayout>
+
+        <!-- 封面套：方形，宽 = (屏宽 - 32dp) * 2/3 -->
+        <FrameLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:clipChildren="false"
+            android:clipToPadding="false"
+            android:paddingStart="@dimen/inset"
+            android:paddingEnd="@dimen/inset"
+            android:paddingTop="4dp"
+            android:paddingBottom="26dp">
+
+            <FrameLayout
+                android:id="@+id/sleeve"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_gravity="center_horizontal"
+                android:background="?attr/cWell">
+
+                <ImageView
+                    android:id="@+id/cover"
+                    android:layout_width="match_parent"
+                    android:layout_height="match_parent"
+                    android:background="?attr/cWell"
+                    android:contentDescription="@string/cover_desc"
+                    android:scaleType="fitCenter" />
+            </FrameLayout>
+        </FrameLayout>
+
+        <!-- 正在播放：标题+艺术家在左，停止与播放键在右；两组底对齐，艺术家字段底边贴齐播放键底边。 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:clipChildren="false"
+            android:clipToPadding="false"
+            android:gravity="bottom"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/inset"
+            android:paddingEnd="@dimen/inset">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:clipChildren="false"
+                android:clipToPadding="false"
+                android:orientation="vertical">
+
+                <!-- 当前字体/字号的视觉上沿补偿；独立平移标题，不影响艺术家底边。 -->
+                <org.open2352.player.ui.MarqueeTextView
+                    android:id="@+id/now_title"
+                    android:translationY="-4.5dp"
+                    android:includeFontPadding="false"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:ellipsize="end"
+                    android:singleLine="true"
+                    android:textColor="?attr/cFg"
+                    android:textSize="30sp" />
+
+                <!-- 当前字体可见下沿仍有约 2dp 留白；仅平移艺术家行作视觉补偿，不改变布局占位。 -->
+                <org.open2352.player.ui.MarqueeTextView
+                    android:id="@+id/now_by"
+                    android:translationY="2dp"
+                    android:includeFontPadding="false"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="1dp"
+                    android:ellipsize="end"
+                    android:singleLine="true"
+                    android:textColor="?attr/cMuted"
+                    android:textSize="14sp" />
+            </LinearLayout>
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="@dimen/play_size"
+                android:layout_marginStart="8dp"
+                android:clipChildren="false"
+                android:clipToPadding="false"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <org.open2352.player.ui.IconRippleButton
+                    android:id="@+id/btn_stop"
+                    android:layout_width="40dp"
+                    android:layout_height="match_parent"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/desc_stop">
+
+                    <ImageView android:importantForAccessibility="no"
+                        android:layout_width="20dp"
+                        android:layout_height="20dp"
+                        android:layout_gravity="end|center_vertical"
+                        android:src="@drawable/ic_stop"
+                        android:tint="?attr/cFg" />
+                </org.open2352.player.ui.IconRippleButton>
+
+                <org.open2352.player.ui.PlayPauseButton
+                    android:id="@+id/btn_play"
+                    android:layout_width="@dimen/play_size"
+                    android:layout_height="@dimen/play_size"
+                    android:layout_marginStart="20dp"
+                    android:contentDescription="@string/desc_play" />
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- 进度条：3px 细轨，触摸区 28dp -->
+        <org.open2352.player.ui.BarView
+            android:id="@+id/seek_bar"
+            android:layout_width="match_parent"
+            android:layout_height="28dp"
+            android:layout_marginTop="8dp"
+            android:paddingStart="@dimen/inset"
+            android:paddingEnd="@dimen/inset" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="-4dp"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/inset"
+            android:paddingEnd="@dimen/inset">
+
+            <TextView
+                android:id="@+id/elapsed"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="?attr/cMuted"
+                android:textSize="12sp" />
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/duration"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:textColor="?attr/cMuted"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- 控制行：左侧抓轨/编辑/循环，右侧上一曲/下一曲 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:minHeight="64dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/inset"
+            android:paddingEnd="@dimen/inset"
+            android:paddingTop="8dp"
+            android:paddingBottom="4dp">
+
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:gravity="center_vertical"
+                android:orientation="horizontal">
+
+                <org.open2352.player.ui.IconRippleButton
+                    android:id="@+id/btn_rip"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/desc_rip">
+
+                    <ImageView android:importantForAccessibility="no"
+                        android:id="@+id/rip_icon"
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:layout_gravity="start|center_vertical"
+                        android:src="@drawable/ic_rip"
+                        android:tint="?attr/cFg" />
+                </org.open2352.player.ui.IconRippleButton>
+
+                <org.open2352.player.ui.IconRippleButton
+                    android:id="@+id/btn_edit_album"
+                    android:layout_width="44dp"
+                    android:layout_height="48dp"
+                    android:layout_marginStart="16dp"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/desc_edit_album">
+
+                    <ImageView android:importantForAccessibility="no"
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:layout_gravity="start|center_vertical"
+                        android:src="@drawable/ic_edit"
+                        android:tint="?attr/cFg" />
+                </org.open2352.player.ui.IconRippleButton>
+
+                <org.open2352.player.ui.IconRippleButton
+                    android:id="@+id/btn_loop"
+                    android:layout_width="44dp"
+                    android:layout_height="48dp"
+                    android:layout_marginStart="16dp"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/mode_order">
+
+                    <ImageView android:importantForAccessibility="no"
+                        android:id="@+id/loop_icon"
+                        android:layout_width="18dp"
+                        android:layout_height="18dp"
+                        android:layout_gravity="start|center_vertical"
+                        android:src="@drawable/ic_loop_order"
+                        android:tint="?attr/cFg" />
+                </org.open2352.player.ui.IconRippleButton>
+            </LinearLayout>
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1" />
+
+            <!-- 整组右移：补偿 48dp 触摸区中 22dp 图标的居中留白 13dp，
+                 以及图形右侧 6/24 viewport 的留白 5.5dp；可见右缘对齐进度条。 -->
+            <LinearLayout
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginEnd="-18.5dp"
+                android:orientation="horizontal">
+
+                <org.open2352.player.ui.IconRippleButton
+                    android:id="@+id/btn_prev"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/desc_prev">
+
+                    <ImageView android:importantForAccessibility="no"
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:layout_gravity="center"
+                        android:src="@drawable/ic_prev"
+                        android:tint="?attr/cFg" />
+                </org.open2352.player.ui.IconRippleButton>
+
+                <org.open2352.player.ui.IconRippleButton
+                    android:id="@+id/btn_next"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:layout_marginStart="4dp"
+                    android:background="?android:attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/desc_next">
+
+                    <ImageView android:importantForAccessibility="no"
+                        android:layout_width="22dp"
+                        android:layout_height="22dp"
+                        android:layout_gravity="center"
+                        android:src="@drawable/ic_next"
+                        android:tint="?attr/cFg" />
+                </org.open2352.player.ui.IconRippleButton>
+            </LinearLayout>
+        </LinearLayout>
+
+        <!-- 曲目表头：全选框 + 标题 ｜ 统计 -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="2dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingStart="@dimen/inset"
+            android:paddingEnd="@dimen/inset"
+            android:paddingTop="6dp"
+            android:paddingBottom="6dp">
+
+            <!-- Intentional 0 → 16dp reveal / collapse in PlaybackScreen.animatePickAll, 450ms. -->
+            <FrameLayout
+                android:id="@+id/pick_all"
+                tools:ignore="Suspicious0dp"
+                android:layout_width="0dp"
+                android:layout_height="22dp"
+                android:contentDescription="@string/desc_pick_all">
+
+                <FrameLayout
+                    android:id="@+id/pick_all_box"
+                    android:layout_width="@dimen/checkbox"
+                    android:layout_height="@dimen/checkbox"
+                    android:layout_gravity="start|center_vertical"
+                    android:background="@drawable/box_outline">
+
+                    <ImageView android:importantForAccessibility="no"
+                        android:id="@+id/pick_all_check"
+                        android:layout_width="9dp"
+                        android:layout_height="9dp"
+                        android:layout_gravity="center"
+                        android:src="@drawable/ic_check"
+                        android:visibility="gone" />
+
+                    <View
+                        android:id="@+id/pick_all_dash"
+                        android:layout_width="6dp"
+                        android:layout_height="1.5px"
+                        android:layout_gravity="center"
+                        android:visibility="gone" />
+                </FrameLayout>
+            </FrameLayout>
+
+            <TextView
+                android:id="@+id/toc_title"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:fontFamily="sans-serif-medium"
+                android:text="@string/toc_title"
+                android:textColor="?attr/cFg"
+                android:textSize="13sp" />
+
+            <Space
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1" />
+
+            <TextView
+                android:id="@+id/toc_meta"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="5dp"
+                android:textColor="?attr/cMuted"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <!-- 曲目表：右缘留出 20dp，行内再补 8dp，滚动条落在右内边距的 8dp 里 -->
+        <ListView
+            android:id="@+id/track_list"
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginStart="@dimen/inset"
+            android:layout_marginEnd="20dp"
+            android:layout_weight="1"
+            android:divider="@null"
+            android:dividerHeight="0dp"
+            android:scrollbarSize="@dimen/scrollbar_w"
+            android:scrollbarStyle="insideOverlay"
+            android:scrollbarThumbVertical="@drawable/scrollbar_thumb"
+            android:scrollbars="vertical" />
+    </org.open2352.player.ui.layout.AdaptivePlaybackLayout>
+
+    <!-- Toast：底部药丸，固定深色（不随主题） -->
+    <TextView
+        android:id="@+id/toast"
+        android:layout_width="wrap_content"
+        android:layout_height="wrap_content"
+        android:layout_gravity="bottom|center_horizontal"
+        android:layout_marginBottom="40dp"
+        android:background="@drawable/bg_toast"
+        android:paddingStart="14dp"
+        android:paddingEnd="14dp"
+        android:paddingTop="10dp"
+        android:paddingBottom="10dp"
+        android:textColor="@color/c_toast_fg"
+        android:textSize="13sp"
+        android:visibility="gone" />
+
+    <!-- 覆盖层：抓轨 / 编辑 / 关于卡片与抓轨菜单，代码里定位 + 圆形揭开 -->
+    <FrameLayout
+        android:id="@+id/overlay_root"
+        android:layout_width="match_parent"
+        android:layout_height="match_parent">
+
+        <FrameLayout
+            android:id="@+id/rip_scrim"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/c_scrim"
+            android:visibility="gone">
+
+            <include
+                android:id="@+id/rip_card"
+                layout="@layout/dialog_rip"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top"
+                android:layout_marginStart="@dimen/inset"
+                android:layout_marginEnd="@dimen/inset"
+                android:visibility="gone" />
+        </FrameLayout>
+
+        <ScrollView
+            android:id="@+id/rip_menu"
+            android:layout_width="wrap_content"
+            android:layout_height="wrap_content"
+            android:background="@drawable/bg_card"
+            android:elevation="8dp"
+            android:scrollbars="vertical"
+            android:visibility="gone">
+
+            <LinearLayout
+                android:id="@+id/rip_menu_items"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp" />
+        </ScrollView>
+
+        <FrameLayout
+            android:id="@+id/edit_scrim"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/c_scrim"
+            android:visibility="gone">
+
+            <include
+                android:id="@+id/edit_card"
+                layout="@layout/dialog_edit"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top"
+                android:layout_marginStart="@dimen/inset"
+                android:layout_marginEnd="@dimen/inset"
+                android:visibility="gone" />
+        </FrameLayout>
+
+        <FrameLayout
+            android:id="@+id/about_scrim"
+            android:layout_width="match_parent"
+            android:layout_height="match_parent"
+            android:background="@color/c_scrim"
+            android:visibility="gone">
+
+            <include
+                android:id="@+id/about_card"
+                layout="@layout/dialog_about"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:layout_gravity="top"
+                android:layout_marginStart="@dimen/inset"
+                android:layout_marginEnd="@dimen/inset"
+                android:visibility="gone" />
+        </FrameLayout>
+    </FrameLayout>
+</FrameLayout>

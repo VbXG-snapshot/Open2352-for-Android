@@ -1,0 +1,188 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Open2352</string>
+
+    <!-- 状态文本（服务通知沿用） -->
+    <string name="status_idle">未连接设备</string>
+    <string name="status_no_device">未发现 USB 光驱</string>
+    <string name="status_connecting">正在连接光驱…</string>
+    <string name="status_reading_toc">正在读取曲目…</string>
+    <string name="status_ready">就绪</string>
+    <string name="status_playing">播放中</string>
+    <string name="status_paused">已暂停</string>
+    <string name="status_error">发生错误</string>
+    <string name="status_error_fmt">错误：%1$s</string>
+    <string name="status_waiting_permission">等待 USB 授权…</string>
+    <string name="status_permission_denied">USB 授权被拒绝</string>
+    <string name="status_device_detached">设备已断开</string>
+    <string name="status_no_disc">光驱已连接，仓内无盘（放入碟片后自动读取）</string>
+
+    <!-- 前台服务通知 -->
+    <string name="notification_title">Open2352 播放服务</string>
+    <string name="notification_channel_name">播放服务</string>
+
+    <!-- 界面文案（对齐 spindle-cd.html） -->
+    <string name="app_wordmark_open">Open</string>
+    <string name="app_wordmark_num">2352</string>
+    <string name="toc_title">曲目表</string>
+    <string name="toc_meta_fmt">%1$d 首 · %2$s</string>
+    <string name="toc_empty_no_disc">请插入光盘，然后点右上角读取。</string>
+    <string name="toc_empty_no_device">未发现 USB 光驱。</string>
+    <string name="toc_none">无目录</string>
+    <string name="disc_ready_title">已读盘</string>
+    <string name="disc_ready_by">选择曲目或按播放开始</string>
+    <string name="tray_empty_title">请插入光盘</string>
+    <string name="tray_empty_by">点右上角读取</string>
+    <string name="no_device_title">未连接光驱</string>
+    <string name="no_device_by">接上 USB 光驱后自动读取</string>
+    <string name="cover_desc">专辑封面</string>
+
+    <string name="desc_read">读取 CD</string>
+    <string name="desc_eject">弹出光盘</string>
+    <string name="desc_reading">读取中</string>
+    <string name="desc_ejecting">弹出中</string>
+    <string name="desc_stop">停止</string>
+    <string name="desc_play">播放</string>
+    <string name="desc_pause">暂停</string>
+    <string name="desc_prev">上一曲</string>
+    <string name="desc_next">下一曲</string>
+    <string name="desc_rip">抓轨</string>
+    <string name="desc_edit_album">编辑专辑信息</string>
+    <string name="desc_theme">主题</string>
+    <string name="desc_settings">设置</string>
+    <string name="desc_pick_all">全选音轨</string>
+    <string name="desc_clear_all">取消全选音轨</string>
+    <string name="desc_selection_none">未选择音轨</string>
+    <string name="desc_selection_some">已选择部分音轨</string>
+    <string name="desc_selection_all">已选择全部音轨</string>
+    <string name="desc_selection_fmt">%1$s；%2$s</string>
+    <string name="desc_edit_track_fmt">编辑音轨 %1$d：%2$s</string>
+    <string name="desc_pick_track_fmt">选择音轨 %1$d：%2$s</string>
+    <string name="desc_setting_fmt">%1$s：%2$s</string>
+    <string name="rip_speed_value_fmt">%1$d×</string>
+    <string name="rip_speed_auto">自动（请求最大）</string>
+    <string name="rip_speed_unconfirmed">请求档位，未确认支持</string>
+    <string name="rip_speed_loading">设备速度报告尚未就绪</string>
+    <string name="rip_speed_unknown_fmt">设备速度未知：%1$s</string>
+    <string name="rip_speed_report_fmt">设备报告 · %1$s · 最大 %2$s kB/s · 当前 %3$s kB/s</string>
+    <string name="rip_speed_ranges_fmt">GET PERFORMANCE：%1$d 个名义读取范围（非离散档位）</string>
+    <string name="rip_speed_changed">介质或速度选项已变化，请重新确认抓轨设置</string>
+    <string name="rip_compress_value_fmt">FLAC %1$d</string>
+    <string name="desc_ripping">正在抓轨</string>
+    <string name="desc_begin_rip">开始抓轨</string>
+
+    <!-- 播放模式 -->
+    <string name="mode_order">顺序播放</string>
+    <string name="mode_one">单曲循环</string>
+    <string name="mode_all">全碟循环</string>
+    <string name="mode_shuffle">随机播放</string>
+
+    <!-- Toast / 提示 -->
+    <string name="toast_drive_busy">驱动器正忙</string>
+    <string name="toast_no_disc">未检测到光盘</string>
+    <string name="toast_last_track">已经是最后一首</string>
+    <string name="toast_read_done_fmt">已读取 %1$d 首曲目</string>
+    <string name="toast_ejected">光盘已弹出</string>
+    <string name="toast_pick_first">请先选择音轨</string>
+    <string name="toast_rip_cancelled">已取消抓轨</string>
+    <string name="toast_rip_stopped_fmt">抓轨已停止，%1$d 首已写入</string>
+    <string name="toast_rip_stopped">抓轨已停止</string>
+    <string name="toast_rip_done_fmt">抓轨完成，%1$d 首已写入 %2$s</string>
+    <string name="toast_rip_partial_fmt">抓轨完成，成功 %1$d 首，失败 %2$d 首</string>
+    <string name="toast_job_set_fmt">已设为 %1$s</string>
+    <string name="toast_battery_denied">电池优化豁免未获准，仍可继续抓轨；息屏可能导致抓轨中断。</string>
+    <string name="toast_battery_unavailable">无法打开系统电池优化豁免请求，仍可继续抓轨；息屏可能导致抓轨中断。</string>
+    <string name="toast_screen_off_risk">未取得电池优化豁免，仍可继续；息屏可能导致播放或抓轨中断。</string>
+    <string name="toast_theme_auto">跟随系统</string>
+    <string name="toast_theme_light">亮色</string>
+    <string name="toast_theme_dark">暗色</string>
+    <string name="toast_theme_deferred">%1$s：抓轨结束后应用，当前抓轨不会中断</string>
+    <string name="toast_album_saved">专辑信息已更新</string>
+    <string name="toast_track_saved">曲目信息已更新</string>
+
+    <!-- 抓轨卡片 -->
+    <string name="rip_dialog_title">抓轨</string>
+    <string name="rip_audio_errors_fmt">发现 %1$d 处错误，已纠错 %2$d/%1$d 处</string>
+    <string name="rip_recovering">正在恢复疑点读取…</string>
+    <string name="rip_spin_mode">校验方式</string>
+    <string name="rip_blocked_cache">安全抓轨未开始：缓存未评估</string>
+    <string name="rip_mode_safe">本地多轮校验与恢复</string>
+    <string name="rip_mode_safe_detail">本地多轮校验与恢复</string>
+    <string name="rip_policy_local">高级发布政策：允许本地一致（缓存未验证）</string>
+    <string name="rip_policy_strict">高级发布政策：要求合格缓存依据</string>
+    <string name="rip_mode_fast">无校验</string>
+    <string name="rip_quality_fast_fmt">快速：未校验；读取 %1$d 次</string>
+    <string name="rip_quality_safe_fmt">安全：本地一致，不是原盘正确性认证；读取 %1$d 次，恢复 %2$d 次</string>
+    <string name="rip_quality_cancelled">已取消</string>
+    <string name="rip_quality_cache_unknown">未确认：缺少可信设备缓存独立性评估；未发布文件</string>
+    <string name="rip_quality_failed_fmt">未确认/读取失败：质量 %1$d，终止 %2$d；未发布文件</string>
+    <string name="rip_spin_format">格式</string>
+    <string name="rip_format_wav">WAV</string>
+    <string name="rip_format_flac">FLAC</string>
+    <string name="rip_spin_speed">抓轨速度</string>
+    <string name="rip_spin_compress">压缩比率</string>
+    <string name="rip_compress_none">完全无压缩</string>
+    <string name="rip_compress_fastest">最快</string>
+    <string name="rip_compress_default">默认</string>
+    <string name="rip_compress_smallest">最小</string>
+    <string name="rip_flac_unsupported">暂不支持</string>
+    <string name="btn_cancel">取消</string>
+    <string name="btn_apply">确认</string>
+    <string name="btn_begin_rip">开始抓轨</string>
+    <string name="rip_writing">写入中</string>
+    <string name="rip_written">已写入</string>
+    <string name="rip_job_wav_fmt">WAV · 无压缩 · %1$s</string>
+    <string name="rip_job_flac_fmt">FLAC · 等级 %1$d · %2$s</string>
+    <string name="perm_storage_rationale">抓轨需要存储权限以保存音频文件</string>
+    <string name="status_rip_no_disc">请先连接光驱并读取曲目</string>
+    <string name="status_rip_mkdir_failed">无法创建输出目录</string>
+    <string name="rip_output_dir_fmt">已保存到：%1$s</string>
+
+    <!-- 编辑卡片 -->
+    <string name="edit_album_title">专辑信息</string>
+    <string name="edit_track_title">曲目信息</string>
+    <string name="field_album">专辑</string>
+    <string name="field_year">年份</string>
+    <string name="field_genre">流派</string>
+    <string name="field_comment">注释</string>
+    <string name="field_album_artist">专辑艺术家</string>
+    <string name="field_composer">作曲家</string>
+    <string name="field_disc">碟号</string>
+    <string name="field_title">标题</string>
+    <string name="field_artist">艺术家</string>
+
+    <!-- 关于卡片 -->
+    <string name="about_version">版本 1.0.0</string>
+    <string name="about_license">许可证</string>
+    <string name="about_source">源代码</string>
+    <string name="about_privacy">隐私</string>
+    <string name="about_third">第三方</string>
+    <string name="about_maintainer">维护者</string>
+    <string name="about_back">返回</string>
+    <string name="about_license_prose">Open2352 以 Apache 许可证 2.0 版发布。你可以在遵守该许可证的前提下使用、修改和再分发。\n\n法律文本为英文，全文如下。</string>
+    <string name="about_privacy_prose">Open2352 在本机读取光盘、播放和抓轨。\n\n不建立账号，不上传曲目、封面或抓轨文件，也不做广告和使用统计。\n\n亮色、暗色或跟随系统的选择记在这台设备上。</string>
+    <string name="about_source_url" translatable="false">https://github.com/VbXG-snapshot/Open2352-for-Android</string>
+    <string name="about_maintainer_name" translatable="false">VbXG</string>
+    <string name="about_third_meta">Roboto：SIL OFL 1.1，The Roboto Project Authors。\nRoboto Condensed：Apache-2.0，Google。\n思源黑体 Source Han Sans：SIL OFL 1.1，Adobe。\n\n第三方字体保留各自的许可证，不改为本项目的 Apache-2.0；本项目代码的 Apache-2.0 许可不受影响。字体版权声明与许可证全文如下。\n\n专辑与曲名数据来自 gnudb.org 与 MusicBrainz，封面来自 Cover Art Archive；相关数据与图片遵循各自的授权，不包含在本项目的 Apache-2.0 授权中。</string>
+
+    <!-- 元数据查询提示（toast 化） -->
+    <string name="meta_status_loading">正在查询元数据…</string>
+    <string name="meta_status_error_fmt">元数据查询失败：%1$s</string>
+    <string name="meta_artist_placeholder">未知艺术家</string>
+    <string name="track_fallback_fmt">音轨 %1$d</string>
+    <string name="btn_change_cover">更换专辑封面</string>
+    <string name="toast_cover_selected">已选择封面，点击确认保存</string>
+    <string name="toast_cover_failed">无法读取这张图片，请选择其他图片</string>
+    <string name="toast_cover_picker_missing">设备没有可用的图片选择器</string>
+    <string name="toast_cover_loading">正在读取封面，请稍候</string>
+    <string name="toast_cover_disc_changed">光盘已更换，请重新编辑专辑信息</string>
+    <string name="cover_folder_permission">请授权 Music/Open2352 文件夹，以便在音频目录保存 cover.jpg</string>
+    <string name="cover_folder_invalid">请选择内部存储的 Music/Open2352 文件夹</string>
+    <string name="cover_folder_cancelled">未授权文件夹，尚未开始抓轨</string>
+    <string name="rip_mode_comparison">多轮读取校验</string>
+    <string name="rip_quality_comparison_fmt">多遍比较一致（%1$d 次读取）；缓存独立性未验证，不代表安全验证</string>
+    <string name="resident_expand">Expand panel</string>
+    <string name="resident_collapse">Collapse panel</string>
+    <string name="metadata_refresh">刷新</string>
+    <string name="metadata_refreshing">刷新中</string>
+</resources>

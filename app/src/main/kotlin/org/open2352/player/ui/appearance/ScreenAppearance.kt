@@ -1,0 +1,228 @@
+package org.open2352.player.ui.appearance
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Typeface
+import android.os.Build
+import android.text.SpannableString
+import android.text.Spanned
+import android.text.style.StyleSpan
+import android.view.View
+import android.view.Window
+import android.view.WindowManager
+import android.widget.FrameLayout
+import android.widget.ImageView
+import android.widget.TextView
+import org.open2352.player.R
+import org.open2352.player.ui.CoverColor
+import org.open2352.player.ui.Fonts
+import org.open2352.player.ui.MarqueeTextView
+import org.open2352.player.ui.PlayPauseButton
+import org.open2352.player.ui.ThemeUtils
+import java.util.regex.Pattern
+
+/** Palette value owned by presentation, never read back from the play button. */
+data class AccentColors(val accent: Int, val ink: Int)
+
+class ScreenAppearance(
+    private val context: Context,
+    private val light: Boolean,
+    private val title: TextView,
+    private val nowTitle: TextView,
+    private val nowBy: TextView,
+    private val sleeve: FrameLayout,
+    private val cover: ImageView,
+    private val play: PlayPauseButton
+) {
+    private var placeholder: Bitmap? = null
+    var colors = defaultColors()
+        private set
+
+    private fun defaultColors(): AccentColors = AccentColors(
+        context.resources.getColor(R.color.c_play_default),
+        context.resources.getColor(R.color.c_play_ink_default)
+    )
+
+    fun paintThemeIcon(icon: ImageView, mode: String?) {
+        val iconResource = if (mode!!.equals(ThemeUtils.MODE_LIGHT)) {
+            R.drawable.ic_theme_sun
+        } else if (mode.equals(ThemeUtils.MODE_DARK)) {
+            R.drawable.ic_theme_moon
+        } else {
+            R.drawable.ic_theme_auto
+        }
+        icon.setImageResource(iconResource)
+    }
+
+    fun paintPlayIconColor() {
+        play.setIconColor(if (light) 0xFFFFFFFF.toInt() else 0xFF000000.toInt())
+    }
+
+    fun applyLightShadows() {
+        // Product compatibility boundary, not the introduction level of setShadowLayer.
+        // Preserve hardware acceleration and object shadows on every supported version.
+        val brokenTextBlur = Build.VERSION.SDK_INT < Build.VERSION_CODES.P
+        val haloEnabled = light && !brokenTextBlur
+        applyHalo(title, haloEnabled)
+        applyHalo(nowTitle, haloEnabled)
+        applyHalo(nowBy, haloEnabled)
+        sleeve.elevation = if (light) ThemeUtils.dp(context, 4f).toFloat() else 0f
+        play.setObjectShadow(light)
+    }
+
+    private fun applyHalo(view: TextView, on: Boolean) {
+        if (view is MarqueeTextView) {
+            view.setHaloEnabled(on)
+        } else if (on) {
+            view.setShadowLayer(
+                ThemeUtils.dp(context, 6.5f).toFloat(),
+                0f,
+                ThemeUtils.dp(context, 2f).toFloat(),
+                0x14142033
+            )
+        } else {
+            view.setShadowLayer(0f, 0f, 0f, 0)
+        }
+    }
+
+    fun setNameScrolling(allowed: Boolean) {
+        for (view in arrayOf(title, nowTitle, nowBy)) {
+            if (view is MarqueeTextView) view.setPlaybackAllowsScroll(allowed)
+        }
+    }
+
+    fun paintWordmark(name: String) {
+        title.textSize = 26f
+        if (name.isEmpty()) {
+            title.typeface = null
+            title.text = wordmark()
+            title.textSize = 26f
+            return
+        }
+        title.text = name
+        Fonts.applyMixed(title, 100, true)
+        val match = OPEN_LEAD.matcher(name)
+        if (match.find()) Fonts.applyBoldPrefix(title, match.end(), false)
+    }
+
+    fun wordmark(): CharSequence {
+        val open = context.getString(R.string.app_wordmark_open)
+        val num = context.getString(R.string.app_wordmark_num)
+        val text = SpannableString(open + num)
+        if (Fonts.available()) {
+            text.setSpan(Fonts.faceSpan(Fonts.sans(700)!!), 0, open.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+            text.setSpan(
+                Fonts.faceSpan(Fonts.sansCondensed(300)!!),
+                open.length,
+                text.length,
+                Spanned.SPAN_EXCLUSIVE_EXCLUSIVE
+            )
+        } else text.setSpan(StyleSpan(Typeface.BOLD), 0, open.length, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+        return text
+    }
+
+    fun placeholderCover(): Int = if (light) R.drawable.cover_placeholder else R.drawable.cover_placeholder_dark
+
+    fun placeholderBitmap(): Bitmap? {
+        if (placeholder == null) placeholder = BitmapFactory.decodeResource(context.resources, placeholderCover())
+        return placeholder
+    }
+
+    fun showPlaceholder(): AccentColors {
+        cover.setImageResource(placeholderCover())
+        return applyCoverColor(placeholderBitmap())
+    }
+
+    fun applyCoverColor(bitmap: Bitmap?): AccentColors {
+        val picked = if (bitmap != null) CoverColor.pick(bitmap) else null
+        colors = if (picked != null) AccentColors(picked.play, picked.ink) else defaultColors()
+        play.setPlayColors(colors.accent, colors.ink)
+        return colors
+    }
+
+    /** A null decode is still displayed on metadata/import paths, matching the original. */
+    fun showCover(bitmap: Bitmap?): AccentColors {
+        cover.setImageBitmap(bitmap)
+        return applyCoverColor(bitmap)
+    }
+
+    fun applyNowPlayingTypography() {
+        Fonts.applyMixed(nowTitle, 500, false)
+        Fonts.applyMixed(nowBy, 500, false)
+    }
+
+    /** False defers drawing until the requested cover-size layout has completed. */
+    fun sizeSleeve(screenWidth: Int): Boolean {
+        if (screenWidth <= 0) return true
+        val side = ((screenWidth - ThemeUtils.dp(context, 32f)) * 2 / 3).toInt()
+        val lp = sleeve.layoutParams
+        if (lp.width != side || lp.height != side) {
+            lp.width = side
+            lp.height = side
+            sleeve.layoutParams = lp
+            return false
+        }
+        return true
+    }
+
+    fun renderCover(ejecting: Boolean, reading: Boolean) {
+        if (ejecting) {
+            cover.animate().translationY(ThemeUtils.dp(context, 20f).toFloat()).alpha(0f).setDuration(420).start()
+        } else {
+            cover.animate().cancel()
+            cover.translationY = 0f
+            cover.alpha = if (reading) 0.72f else 1f
+            cover.visibility = View.VISIBLE
+        }
+    }
+
+    fun resetCoverMotion() {
+        cover.animate().cancel()
+        cover.translationY = 0f
+        cover.alpha = 1f
+        cover.visibility = View.VISIBLE
+    }
+
+    companion object {
+        fun applySystemBars(context: Context, light: Boolean, window: Window) {
+            val bg = ThemeUtils.themeColor(context, R.attr.cBg)
+            window.statusBarColor = bg
+            window.navigationBarColor = bg
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
+            if (light && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+                    (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0)
+            }
+            window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+            if (Build.VERSION.SDK_INT >= 35) {
+                window.setDecorFitsSystemWindows(false)
+                window.statusBarColor = android.graphics.Color.TRANSPARENT
+                window.navigationBarColor = android.graphics.Color.TRANSPARENT
+                // The app paints its own cBg behind the nav bar; system scrim follows the *system* night mode,
+                // so explicit light over dark system got a dark mask. Disable it.
+                window.isNavigationBarContrastEnforced = false
+                window.isStatusBarContrastEnforced = false
+                val content = window.decorView.findViewById<android.view.ViewGroup>(android.R.id.content)
+                val root = content.getChildAt(0) ?: return
+                val left = root.paddingLeft
+                val top = root.paddingTop
+                val right = root.paddingRight
+                val bottom = root.paddingBottom
+                root.setOnApplyWindowInsetsListener { view, insets ->
+                    val safe = insets.getInsets(android.view.WindowInsets.Type.systemBars() or
+                        android.view.WindowInsets.Type.displayCutout() or android.view.WindowInsets.Type.ime())
+                    view.setPadding(left + safe.left, top + safe.top, right + safe.right, bottom + safe.bottom)
+                    insets
+                }
+                root.requestApplyInsets()
+            }
+        }
+
+        private val OPEN_LEAD: Pattern = Pattern.compile(
+            "^(?:[\"“«「『][（(](?:Open(?:[ -]Source)?|开放|开源)[）)][\"”»」』]" +
+                "|[\"“«「『](?:Open(?:[ -]Source)?|开放|开源)[\"”»」』]" +
+                "|[（(](?:Open(?:[ -]Source)?|开放|开源)[）)]" +
+                "|Open(?:[ -]Source)?(?![A-Za-z])|开放|开源)", Pattern.CASE_INSENSITIVE)
+    }
+}

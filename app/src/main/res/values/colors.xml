@@ -1,0 +1,53 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 设计令牌（spindle-cd.html :root）换算为 sRGB；亮暗两套见 themes.xml -->
+
+    <!-- 暗色（基准） -->
+    <color name="c_bg_dark">#0B0F14</color>
+    <color name="c_surface_dark">#161B21</color>
+    <color name="c_surface2_dark">#21262C</color>
+    <color name="c_fg_dark">#F3F2ED</color>
+    <color name="c_muted_dark">#9EA5AF</color>
+    <color name="c_border_dark">#33383F</color>
+    <color name="c_name_dark">#C6CBD1</color>
+    <color name="c_check_dark">#9A9FA6</color>
+    <color name="c_scroll_dark">#43484E</color>
+    <color name="c_gesture_dark">#47FFFFFF</color>
+    <color name="c_well_dark">#030507</color>
+
+    <!-- 亮色 -->
+    <color name="c_bg_light">#F5F7FA</color>
+    <color name="c_surface_light">#E9EDF2</color>
+    <color name="c_surface2_light">#FBFCFE</color>
+    <color name="c_fg_light">#192029</color>
+    <color name="c_muted_light">#525961</color>
+    <color name="c_border_light">#D8DBDF</color>
+    <color name="c_name_light">#232932</color>
+    <color name="c_check_light">#767B81</color>
+    <color name="c_scroll_light">#B4B8BC</color>
+    <color name="c_gesture_light">#47131A22</color>
+    <color name="c_well_light">#E6E9EC</color>
+
+    <!-- 两主题共用 -->
+    <color name="c_accent">#50D2A7</color>
+    <color name="c_accent_ink">#08251C</color>
+    <color name="c_amber">#E1B75C</color>
+
+    <!-- 播放键缺省（无封面时），oklch(82% 0.008 255) / oklch(18% 0.015 255) -->
+    <color name="c_play_default">#C1C4C9</color>
+    <color name="c_play_ink_default">#0D1218</color>
+    <!-- 复选框勾缺省色，oklch(18% 0.02 45) -->
+    <color name="c_check_ink_default">#1C0D06</color>
+    <!-- 抓轨键占位（未选音轨时），oklch(42%/78% 0.01 255) -->
+    <color name="c_hold_bg">#494D53</color>
+    <color name="c_hold_fg">#B3B8BE</color>
+
+    <!-- Toast 固定深色（设计稿中 toast 不随主题变） -->
+    <color name="c_toast_bg">#292E35</color>
+    <color name="c_toast_border">#43484E</color>
+    <color name="c_toast_fg">#F3F2ED</color>
+
+    <color name="c_scrim">#66000000</color>
+    <color name="c_slot">#07090B</color>
+    <color name="ic_launcher_background">#FFE6E6E6</color>
+</resources>

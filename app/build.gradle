@@ -1,0 +1,123 @@
+plugins {
+    id 'com.android.application'
+}
+
+android {
+    namespace 'org.open2352.player'
+    compileSdk 37
+    buildToolsVersion '37.0.0'
+    // Verified official SDK side-by-side install; r28 defaults to flexible page sizes.
+    ndkVersion '28.2.13676358'
+
+    defaultConfig {
+        applicationId 'org.open2352.player'
+        minSdk 21
+        targetSdk 37
+        versionCode 1
+        versionName '1.0'
+        testInstrumentationRunner 'org.open2352.player.rip.secure.NativeBridgeInstrumentationTest'
+        ndk { abiFilters 'armeabi-v7a', 'arm64-v8a', 'x86', 'x86_64' }
+        externalNativeBuild { cmake { cppFlags '-std=c++17' } }
+    }
+
+    externalNativeBuild {
+        cmake {
+            path file('src/main/cpp/CMakeLists.txt')
+            version '3.22.1'
+        }
+    }
+    packaging { jniLibs { useLegacyPackaging = false } }
+    buildFeatures { buildConfig = true }
+
+    compileOptions {
+        sourceCompatibility JavaVersion.VERSION_1_8
+        targetCompatibility JavaVersion.VERSION_1_8
+    }
+    testOptions {
+        unitTests.includeAndroidResources = true
+        unitTests.all {
+            it.maxHeapSize = '2g'
+            it.systemProperty 'robolectric.graphicsMode', 'NATIVE'
+            // Optional space-free cache for 4.17's native resource extraction on Windows.
+            if (project.hasProperty('robolectricMavenCache')) {
+                it.systemProperty 'maven.repo.local', project.property('robolectricMavenCache')
+            }
+            // API 21/22 run in the legacy tasks below; 4.17 removed their framework shadows.
+            it.systemProperty 'robolectric.enabledSdks', '23,24,25,26,27,28,29,30,31,32,33,34,35,36,37'
+            it.jvmArgs '--add-opens=java.base/java.lang=ALL-UNNAMED',
+                '--add-opens=java.base/java.util=ALL-UNNAMED',
+                '--add-opens=java.base/java.io=ALL-UNNAMED',
+                '--add-opens=java.base/java.net=ALL-UNNAMED',
+                '--add-opens=java.base/java.security=ALL-UNNAMED',
+                '--add-opens=java.base/java.text=ALL-UNNAMED',
+                '--add-opens=java.base/jdk.internal.access=ALL-UNNAMED',
+                '--add-opens=java.desktop/java.awt.font=ALL-UNNAMED',
+                '--add-opens=jdk.compiler/com.sun.tools.javac.api=ALL-UNNAMED'
+            if (System.getProperty('open2352.writerFixtures') != null) {
+                it.systemProperty 'open2352.writerFixtures', System.getProperty('open2352.writerFixtures')
+            }
+        }
+    }
+}
+
+kotlin {
+    compilerOptions {
+        jvmTarget = org.jetbrains.kotlin.gradle.dsl.JvmTarget.JVM_1_8
+        jvmDefault = org.jetbrains.kotlin.gradle.dsl.JvmDefaultMode.ENABLE
+    }
+}
+
+configurations {
+    legacyRobolectricRuntime {
+        extendsFrom testImplementation
+        resolutionStrategy.eachDependency { details ->
+            if (details.requested.group == 'org.robolectric' && details.requested.version == '4.17') {
+                details.useVersion '4.14.1'
+                details.because 'API 21/22 require the last validated legacy framework shadows'
+            }
+        }
+    }
+}
+
+['Debug', 'Release'].each { variant ->
+    def legacy = tasks.register("test${variant}LegacyUnitTest", Test) {
+        maxHeapSize = '2g'
+        systemProperty 'robolectric.enabledSdks', '21,22'
+        systemProperty 'robolectric.graphicsMode', 'NATIVE'
+        filter {
+            includeTestsMatching '*FontsTest.legacy*'
+            includeTestsMatching '*FontsTest.wordmarkUsesBundledFontsFromApi24*'
+            includeTestsMatching '*PlaybackComponentsTest.pickAllNodes*'
+            includeTestsMatching '*TrackAdapterTest.recycledRows*'
+            includeTestsMatching '*WindowInsetsTest.legacyWindow*'
+            includeTestsMatching '*RipOutputAccessTest.api21*'
+            includeTestsMatching '*MainActivitySettingsTest.outsideLegacy*'
+            includeTestsMatching '*MainActivitySettingsTest.stage3*'
+            includeTestsMatching '*DriveSpeedTest*'
+            includeTestsMatching '*TargetUpgradeTest*'
+            includeTestsMatching '*CdPlayerTest.releaseDoesNotCloseDriveUntilBlockedReaderTerminates*'
+            includeTestsMatching '*CdPlayerTest.playbackHandoffWaitsForBlockedReaderToFinish*'
+            includeTestsMatching '*ServiceLeaseReadTest.borrowedBindingRejectsEveryPlaybackMutation*'
+        }
+    }
+    gradle.projectsEvaluated {
+        def modern = tasks.named("test${variant}UnitTest", Test).get()
+        legacy.configure {
+            dependsOn modern.dependsOn
+            testClassesDirs = modern.testClassesDirs
+            classpath = files(modern.classpath.filter {
+                !it.path.replace('\\', '/').contains('/org.robolectric/')
+            }) + configurations.legacyRobolectricRuntime
+            systemProperties = modern.systemProperties
+            systemProperty 'robolectric.enabledSdks', '21,22'
+            jvmArgs = modern.jvmArgs
+        }
+        modern.finalizedBy legacy
+    }
+}
+
+dependencies {
+    implementation 'org.jetbrains.kotlin:kotlin-stdlib:2.2.10'
+    testImplementation 'junit:junit:4.13.2'
+    testImplementation 'org.robolectric:robolectric:4.17'
+}

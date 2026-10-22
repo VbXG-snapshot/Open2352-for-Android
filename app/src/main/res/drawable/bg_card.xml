@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- MD 1.0 卡片：2dp 圆角，跟当前亮暗走 -->
+<shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
+    <solid android:color="?attr/cSurface2" />
+    <corners android:radius="2dp" />
+</shape>

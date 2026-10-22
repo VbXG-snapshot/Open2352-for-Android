@@ -1,0 +1,55 @@
+# Local design archive and design source files
+*.ai
+*.psd
+
+# Agent working directories and local build artifacts
+/.cursor/
+/.superpowers/
+/docs/superpowers/
+/agent-tools/
+/baseline-artifacts/
+
+# Gradle and Android build outputs
+.gradle/
+.kotlin/
+**/build/
+.externalNativeBuild/
+.cxx/
+*.apk
+*.aab
+output-metadata.json
+
+# Local SDK configuration and signing credentials
+local.properties
+key.properties
+keystore.properties
+*.jks
+*.keystore
+*.p12
+*.pfx
+*.key
+*.log
+*.hprof
+*.dmp
+/app/release/
+.env
+.env.*
+!.env.example
+
+# Local-only Python checks and metrics
+/tests/test_cover_art.py
+/tests/test_transport_alignment.py
+/tests/test_kotlin_migration_guardrails.py
+/tests/kotlin_source_metrics.py
+/tests/test_kotlin_source_metrics.py
+
+# Python test caches
+__pycache__/
+*.py[cod]
+.pytest_cache/
+
+# IDE and operating system files
+.idea/
+*.iml
+.DS_Store
+Thumbs.db

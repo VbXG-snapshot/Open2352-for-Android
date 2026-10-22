@@ -1,0 +1,15 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- 布局契约（Design.md）：内容边距 边距 inset 28px；滚动条占右内边距里 8px -->
+    <dimen name="inset">28dp</dimen>
+    <dimen name="toc_idx">40dp</dimen>
+    <dimen name="toc_after_idx">4dp</dimen>
+    <dimen name="rip_indent">16dp</dimen>
+    <dimen name="scrollbar_w">8dp</dimen>
+    <dimen name="row_h">48dp</dimen>
+    <dimen name="row_bar_h">14dp</dimen>
+    <dimen name="checkbox">12dp</dimen>
+    <dimen name="play_size">55dp</dimen>
+    <dimen name="play_pill_w">120dp</dimen>
+    <dimen name="touch_48">48dp</dimen>
+</resources>
