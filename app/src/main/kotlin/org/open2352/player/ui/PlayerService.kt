@@ -280,6 +280,9 @@ open class PlayerService : Service(), CdPlayer.Listener {
 
     override fun onCreate() {
         super.onCreate()
+        // #region agent log (field diagnostics session start)
+        org.open2352.player.diag.DiagLog.init(applicationContext)
+        // #endregion
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             val channel = NotificationChannel(

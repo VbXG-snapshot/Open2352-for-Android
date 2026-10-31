@@ -318,6 +318,10 @@ open class CdPlayer(l: Listener?) {
         }
 
     open fun pause() {
+        // #region agent log (Open2352.Loop: external pause caller, L5)
+        org.open2352.player.diag.DiagLog.w("Open2352.Loop", "PAUSE_CALL state=$state track=$currentTrackIndex caller=" +
+            Throwable().stackTrace.drop(1).take(6).joinToString(" < ") { "${it.className.substringAfterLast('.')}.${it.methodName}:${it.lineNumber}" })
+        // #endregion
         if (state != STATE_PLAYING) return
         synchronized(ctrl) { playRequest = false; ctrl.notifyAll() }
         withAudioSink { it.pause() }
@@ -750,6 +754,10 @@ open class CdPlayer(l: Listener?) {
                     terminalIdentity = Triple(mediaIdentity, gen, playMode)
                 }
                 if (sectors <= 0) {
+                    // #region agent log (Open2352.Loop: reader reached range end, L1/L4)
+                    org.open2352.player.diag.DiagLog.i("Open2352.Loop", "READER_EOD lba=$lba rangeEnd=${synchronized(ctrl) { rangeEndLocked(t) }} " +
+                        "track=$currentTrackIndex mode=$playMode")
+                    // #endregion
                     synchronized(ctrl) { endOfDiscData = true; ctrl.notifyAll() }
                     continue
                 }
@@ -772,7 +780,13 @@ open class CdPlayer(l: Listener?) {
                         if (!prebuffered) 5100L else queued * 1000L / SECTORS_PER_SEC
                     val data = playbackReader?.read(lba, sectors, queued, exhaustion)
                         ?: d.readCd(lba, sectors)
-                    if (data == null || data.size != sectors * SECTOR_SIZE)
+                    // A verified reader may omit a bounded frame tail only on the block that
+                    // ends the playback range; anything else is a short read.
+                    val omitted = if (data == null) -1 else sectors * SECTOR_SIZE - data.size
+                    val tailOk = playbackReader != null && lba + sectors == synchronized(ctrl) { rangeEndLocked(t) } &&
+                        omitted % 4 == 0 &&
+                        omitted / 4 <= org.open2352.player.rip.secure.NativePlaybackReader.MAXIMUM_TAIL_SHORTFALL_FRAMES
+                    if (data == null || omitted < 0 || (omitted != 0 && !tailOk))
                         throw ScsiException("READ CD 返回长度不符", fault = org.open2352.player.scsi.ScsiFault.SHORT_DATA)
                     synchronized(ctrl) {
                         if (released || readerStopping) return
@@ -785,6 +799,10 @@ open class CdPlayer(l: Listener?) {
                 } catch (_: InterruptedException) {
                     // seek/stop aborted the ring; reevaluate.
                 } catch (e: ScsiException) {
+                    // #region agent log (Open2352.Playback channel: pump failure context, H4/H5)
+                    org.open2352.player.diag.DiagLog.w("Open2352.Playback", "PUMP_FAIL lba=$lba sectors=$sectors rangeEnd=" +
+                        synchronized(ctrl) { rangeEndLocked(t) } + " mode=$playMode fault=${e.fault} msg=${e.message}")
+                    // #endregion
                     if (synchronized(ctrl) { terminalIdentity != Triple(connectionGeneration, seekGen, playMode) }) {
                         terminalFailure = e
                         return
@@ -926,6 +944,9 @@ open class CdPlayer(l: Listener?) {
                         rangeAtRead = rangeSnapshotLocked()
                         len = ring.readIfCurrent(buf, ring.epoch())
                         if (len == 0 && prebuffered && !endOfDiscData && playRequest) {
+                            // #region agent log (Open2352.Loop: underrun while screen off, L4)
+                            org.open2352.player.diag.DiagLog.w("Open2352.Loop", "UNDERRUN readLba=$readLba track=$currentTrackIndex mode=$playMode")
+                            // #endregion
                             playRequest = false
                             publishState(STATE_PAUSED)
                             postError("Audio buffer underrun; no PCM correction or silent fill applied")
@@ -970,7 +991,13 @@ open class CdPlayer(l: Listener?) {
                 maybeReportProgress()
                 if (off >= len && endOfDiscData && ring.available() == 0) {
                     val snapshot = rangeAtRead ?: continue
-                    if (synchronized(ctrl) { snapshotCurrentLocked(snapshot) } && waitDrain(at, snapshot)) handleRangeEnd(snapshot)
+                    // #region agent log (Open2352.Loop: range end reached, L1/L2/L3)
+                    val currentNow = synchronized(ctrl) { snapshotCurrentLocked(snapshot) }
+                    val drained = currentNow && waitDrain(at, snapshot)
+                    org.open2352.player.diag.DiagLog.i("Open2352.Loop", "RANGE_END current=$currentNow drained=$drained play=$playRequest " +
+                        "snap=$snapshot now=" + synchronized(ctrl) { rangeSnapshotLocked() })
+                    if (drained) handleRangeEnd(snapshot)
+                    // #endregion
                 }
             }
         } catch (failure: Throwable) {
@@ -992,6 +1019,11 @@ open class CdPlayer(l: Listener?) {
             val seconds = maxOf(0, (lba - tr.startLba) / SECTORS_PER_SEC)
             val total = tr.durationSeconds()
             val changed = idx != currentTrackIndex
+            // #region agent log (Open2352.Loop: progress rewrites track index, L1)
+            if (changed) org.open2352.player.diag.DiagLog.w("Open2352.Loop", "TRACK_CHANGE_BY_PROGRESS from=$currentTrackIndex to=$idx lba=$lba " +
+                "base=$baseLba played=$playedBytes trackEnd=${tr.endLba} mode=$playMode readLba=$readLba " +
+                "eod=$endOfDiscData ring=${ring.available()} rangeEnd=${rangeEndLocked(t)}")
+            // #endregion
             currentTrackIndex = idx
             lastProgressMs = now
             ProgressEvent(rangeSnapshotLocked(), idx, seconds, total, changed)
@@ -1065,6 +1097,10 @@ open class CdPlayer(l: Listener?) {
     private fun handleRangeEnd(snapshot: RangeSnapshot) {
         var nextIdx = -1
         synchronized(ctrl) {
+            // #region agent log (Open2352.Loop: handleRangeEnd decision, L1/L2)
+            org.open2352.player.diag.DiagLog.i("Open2352.Loop", "HANDLE_END current=${snapshotCurrentLocked(snapshot)} play=$playRequest " +
+                "mode=$playMode track=$currentTrackIndex state=$state")
+            // #endregion
             if (!snapshotCurrentLocked(snapshot) || !playRequest) return
             val t = toc
             if (t != null && t.trackCount() > 0) {
@@ -1154,6 +1190,9 @@ open class CdPlayer(l: Listener?) {
     }
 
     private fun fail(msg: String) {
+        // #region agent log (Open2352.Loop: audio-side failure/drain deadline, L3)
+        org.open2352.player.diag.DiagLog.w("Open2352.Loop", "FAIL msg=$msg track=$currentTrackIndex mode=$playMode")
+        // #endregion
         synchronized(ctrl) { playRequest = false; ctrl.notifyAll() }
         ring.abortAndClear()
         ring.reset()

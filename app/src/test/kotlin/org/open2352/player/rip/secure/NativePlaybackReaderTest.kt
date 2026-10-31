@@ -16,13 +16,14 @@ class NativePlaybackReaderTest {
     class UnloadedNative {
         companion object {
             var metadata = longArrayOf(0, 0, 0)
+            var omittedBytes = 0
             @JvmStatic @Implementation fun __staticInitializer__() {
                 val ctor = NativeBridge::class.java.getDeclaredConstructor().apply { isAccessible = true }
                 org.robolectric.util.ReflectionHelpers.setStaticField(NativeBridge::class.java, "INSTANCE", ctor.newInstance())
             }
             @JvmStatic @Implementation fun createPlayback(begin: Int, end: Int, generation: Long): Long = 1
             @JvmStatic @Implementation fun readPlayback(handle: Long, callbacks: Any, begin: Int,
-                sectors: Int, queued: Int, exhaustion: Long): Array<Any> = arrayOf(metadata, ByteArray(sectors * 2352))
+                sectors: Int, queued: Int, exhaustion: Long): Array<Any> = arrayOf(metadata, ByteArray(sectors * 2352 - omittedBytes))
             @JvmStatic @Implementation fun resetPlayback(handle: Long) {}
             @JvmStatic @Implementation fun destroy(handle: Long) {}
         }
@@ -77,6 +78,23 @@ class NativePlaybackReaderTest {
         reader.read(3, 1, 75, 5100)
         assertFalse(status())
         reader.workerFinished()
+    }
+
+    @Test fun reportedTailShortfallIsAcceptedOnlyAtAudioRangeEndAndWithinCap() {
+        // toc(): one audio track 0..100.
+        fun attempt(lba: Int, sectors: Int, frames: Long, omitted: Int): ByteArray? {
+            val reader = NativePlaybackReader(object : Drive(null) {}, toc(), 1, { 1 })
+            UnloadedNative.metadata = longArrayOf(0, 0, 0, 0, frames)
+            UnloadedNative.omittedBytes = omitted
+            return try { reader.read(lba, sectors, 75, 5100) } catch (_: ScsiException) { null }
+            finally { UnloadedNative.omittedBytes = 0; UnloadedNative.metadata = longArrayOf(0, 0, 0) }
+        }
+        assertEquals(16 * 2352 - 120, attempt(84, 16, 30, 120)?.size)
+        assertEquals(16 * 2352 - 588 * 4, attempt(84, 16, 588, 588 * 4)?.size)
+        assertNull("shortfall above cap", attempt(84, 16, 589, 589 * 4))
+        assertNull("shortfall before range end", attempt(68, 16, 30, 120))
+        assertNull("length disagrees with reported shortfall", attempt(84, 16, 30, 124))
+        assertNull("unreported short response", attempt(84, 16, 0, 120))
     }
 
     @Test fun cleanTransportCleanupDoesNotReset() {

@@ -452,6 +452,109 @@ int main() {
             if (ledger.memory_used().value)
                 throw std::runtime_error("comparison timeout leaked history");
         }
+        // Regression: a drifted session must keep playing through the final block of
+        // the audio range, where no right guard sectors can be requested. Frames
+        // displaced beyond the range end are unreadable; only the verified prefix
+        // is published, and the shortfall is bounded by the policy cap.
+        struct StepDriftBackend final : ReadBackend {
+            std::int64_t step, limit;
+            std::uint32_t calls{0};
+            StepDriftBackend(std::int64_t s, std::int64_t l) : step(s), limit(l) {}
+            SectorCount maximum_sectors() const noexcept override { return {32}; }
+            ReadResponse read_once(const ReadRequest &request, const Cancellation &) override {
+                const auto raw = static_cast<std::int64_t>(calls++) * step;
+                const auto shift = step < 0 ? std::max(raw, limit) : std::min(raw, limit);
+                ReadResponse response;
+                response.observation = {request.range, request.identity, request.sequence,
+                                        request.pass, request.cache_epoch, 0};
+                response.pcm = generate_pcm(request.range, 17, Wave::Deterministic, shift);
+                return response;
+            }
+        };
+        struct DriftCase {
+            std::int64_t step, limit, shortfall_frames;
+            bool tail_pauses;
+        };
+        for (const auto drift : {DriftCase{1, 1, 0, false}, DriftCase{-1, -1, 1, false},
+                                 DriftCase{30, 30, 0, false}, DriftCase{-30, -30, 30, false},
+                                 DriftCase{-300, -588, 588, false},
+                                 DriftCase{-300, -900, 0, true}}) {
+            VirtualClock time;
+            Cancellation stop;
+            SharedBudget ledger({}, time);
+            const DeviceIdentity device{1, 2, 3, 4};
+            ReadSession reads(device, {{0}, {200}}, ledger, stop);
+            StepDriftBackend drive(drift.step, drift.limit);
+            PlaybackSession player({{0}, {200}}, reads, ledger, time, stop);
+            const auto label = " step=" + std::to_string(drift.step) +
+                               " limit=" + std::to_string(drift.limit);
+            for (std::int64_t begin = 20; begin < 200; begin += 16) {
+                const AudioRange payload{{begin}, {std::min<std::int64_t>(begin + 16, 200)}};
+                auto block = player.read(drive, payload, {75}, {1000});
+                const bool tail = payload.end.value == 200;
+                if (tail && drift.tail_pauses) {
+                    if (!block.paused || block.response.pcm.capacity())
+                        throw std::runtime_error("tail shortfall above cap published" + label);
+                    break;
+                }
+                auto truth = generate_pcm(payload, 17);
+                if (tail)
+                    truth.resize(truth.size() - static_cast<std::size_t>(drift.shortfall_frames) * 4);
+                if (block.paused || block.response.error != ReadError::None ||
+                    block.response.pcm != truth)
+                    throw std::runtime_error("drifted playback failed at audio range end:" + label +
+                                             " lba=" + std::to_string(begin) + " error=" +
+                                             std::to_string(static_cast<int>(block.response.error)) +
+                                             " extra=" + std::to_string(block.additional_reads) +
+                                             " bytes=" + std::to_string(block.response.pcm.size()));
+                destroy_pcm(block.response, ledger);
+            }
+            player.reset();
+            if (ledger.memory_used().value)
+                throw std::runtime_error("range end drift leaked charges" + label);
+        }
+        // A short publication is only legal at the audio range end: with the same
+        // drift, a block ending earlier must still be complete.
+        {
+            VirtualClock time;
+            Cancellation stop;
+            SharedBudget ledger({}, time);
+            const DeviceIdentity device{1, 2, 3, 4};
+            ReadSession reads(device, {{0}, {200}}, ledger, stop);
+            StepDriftBackend drive(-30, -30);
+            PlaybackSession player({{0}, {200}}, reads, ledger, time, stop);
+            for (std::int64_t begin = 148; begin <= 180; begin += 16) {
+                const AudioRange payload{{begin}, {begin + 16}};
+                auto block = player.read(drive, payload, {75}, {1000});
+                if (block.paused || block.response.pcm != generate_pcm(payload, 17))
+                    throw std::runtime_error("non-final playback block was shortened");
+                destroy_pcm(block.response, ledger);
+            }
+            player.reset();
+        }
+        // A block ending inside the final guard (payload.end < audio end, partial right
+        // guard) must not be shortened even when drift exceeds that partial guard.
+        {
+            VirtualClock time;
+            Cancellation stop;
+            SharedBudget ledger({}, time);
+            const DeviceIdentity device{1, 2, 3, 4};
+            ReadSession reads(device, {{0}, {200}}, ledger, stop);
+            StepDriftBackend drive(-300, -900);
+            PlaybackSession player({{0}, {200}}, reads, ledger, time, stop);
+            bool paused = false;
+            for (std::int64_t begin = 23; begin < 199 && !paused; begin += 16) {
+                const AudioRange payload{{begin}, {begin + 16}};
+                auto block = player.read(drive, payload, {75}, {1000});
+                paused = block.paused;
+                if (!paused && block.response.pcm.size() != pcm_bytes(payload)->value)
+                    throw std::runtime_error("block before audio range end was shortened");
+                destroy_pcm(block.response, ledger);
+            }
+            if (!paused)
+                throw std::runtime_error("partial right guard drift fixture did not pause");
+            player.reset();
+        }
         VirtualClock clock;
         Cancellation cancellation;
         ExtractionPolicy resources;

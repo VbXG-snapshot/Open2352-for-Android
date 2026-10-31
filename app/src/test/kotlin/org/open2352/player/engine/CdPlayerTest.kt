@@ -555,6 +555,45 @@ class CdPlayerTest {
         assertEquals(0, ring().available())
     }
 
+    @Test fun nativePlaybackVerifiedTailShortfallAtRangeEndIsPublishedWithoutPausing() {
+        ready(toc(32))
+        val reader = object : org.open2352.player.rip.secure.PlaybackReader {
+            override fun read(lba: Int, sectors: Int, queuedSectors: Int, exhaustionMilliseconds: Long) =
+                ByteArray(sectors * 2352 - if (lba + sectors == 132) 120 else 0)
+            override fun reset() {}
+            override fun cancel() {}
+            override fun workerFinished() {}
+        }
+        p.setPlaybackReaderFactory { _, _, _ -> reader }
+        set("playRequest", true)
+        set("state", CdPlayer.STATE_PLAYING)
+        val thread = run("readerRunnable", "cd-reader")
+        set("readThread", thread)
+        until { get("endOfDiscData") == true || !thread.isAlive }
+        assertEquals(CdPlayer.STATE_PLAYING, p.state)
+        assertEquals(132, get("readLba"))
+        assertEquals(32 * 2352 - 120, ring().available())
+        worker("tail-handoff") { assertTrue(p.awaitPlaybackStopped()) }.join(5000)
+    }
+
+    @Test fun nativePlaybackShortResponseBeyondTailCapPauses() {
+        ready(toc(32))
+        val reader = object : org.open2352.player.rip.secure.PlaybackReader {
+            override fun read(lba: Int, sectors: Int, queuedSectors: Int, exhaustionMilliseconds: Long) =
+                ByteArray(sectors * 2352 - if (lba + sectors == 132) 589 * 4 else 0)
+            override fun reset() {}
+            override fun cancel() {}
+            override fun workerFinished() {}
+        }
+        p.setPlaybackReaderFactory { _, _, _ -> reader }
+        set("playRequest", true)
+        val thread = run("readerRunnable", "cd-reader")
+        thread.join(5000)
+        assertEquals(CdPlayer.STATE_PAUSED, p.state)
+        assertEquals(116, get("readLba"))
+        assertEquals(16 * 2352, ring().available())
+    }
+
     @Test fun nativePlaybackSeekWhileReadBlockedDiscardsOldPcmWithoutPausingNewRequest() {
         ready(toc(48))
         val entered = gate()

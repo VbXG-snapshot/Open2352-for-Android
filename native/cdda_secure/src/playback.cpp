@@ -71,6 +71,18 @@ PlaybackRead PlaybackSession::read(ReadBackend &backend, AudioRange payload, Sec
         started > std::numeric_limits<std::int64_t>::max() - PlaybackPolicy::transport_operation_ms
             ? std::numeric_limits<std::int64_t>::max()
             : started + PlaybackPolicy::transport_operation_ms;
+    auto &diag = result.diagnostic;
+    diag.audio_begin = audio_.begin.value;
+    diag.audio_end = audio_.end.value;
+    diag.payload_begin = payload.begin.value;
+    diag.payload_end = payload.end.value;
+    diag.request_begin = request.begin.value;
+    diag.request_end = request.end.value;
+    if (next_) {
+        diag.history_begin = history_.observation.requested_range.begin.value;
+        diag.history_end = history_.observation.requested_range.end.value;
+    }
+    diag.history_displacement = history_displacement_;
     ReadResponse silent_candidate;
     struct CandidateGuard {
         ReadResponse &response;
@@ -101,6 +113,11 @@ PlaybackRead PlaybackSession::read(ReadBackend &backend, AudioRange payload, Sec
         const MonotonicDeadline command_deadline{
             std::min(budget_.deadline().milliseconds, transport_deadline)};
         result.response = reader_.read_once(backend, request, attempt, 0, command_deadline);
+        auto &attempt_diag = diag.attempt[attempt];
+        diag.attempts = attempt + 1;
+        attempt_diag.error = static_cast<std::int32_t>(result.response.error);
+        attempt_diag.pcm_bytes = static_cast<std::int64_t>(result.response.pcm.size());
+        attempt_diag.silent_candidate = !silent_candidate.pcm.empty();
         if (result.response.error == ReadError::None) {
             const auto status = publication_status();
             if (status != ReadError::None) {
@@ -147,6 +164,13 @@ PlaybackRead PlaybackSession::read(ReadBackend &backend, AudioRange payload, Sec
                           588, cancellation_, budget_.comparison_interval(), &clock_, deadline);
             displacement = aligned.shift_frames + history_displacement_;
             seam_matches = aligned.acceptable && aligned.overlap_equal;
+            attempt_diag.aligned = true;
+            attempt_diag.acceptable = aligned.acceptable;
+            attempt_diag.ambiguous = aligned.ambiguous;
+            attempt_diag.single_sided = aligned.single_sided;
+            attempt_diag.overlap_equal = aligned.overlap_equal;
+            attempt_diag.differences = aligned.differences.has_value();
+            attempt_diag.shift_frames = aligned.shift_frames;
             if (aligned.error != ReadError::None)
                 result.response.error = aligned.error;
             if (!seam_matches && nominal_recovery_allowed && aligned.error == ReadError::None &&
@@ -184,9 +208,21 @@ PlaybackRead PlaybackSession::read(ReadBackend &backend, AudioRange payload, Sec
                 nominal_recovery_allowed = false;
         }
         const auto mapped = static_cast<std::int64_t>(first) + displacement * 4LL;
-        seam_matches =
-            seam_matches && mapped >= 0 &&
-            static_cast<std::uint64_t>(mapped) + bytes.value <= result.response.pcm.size();
+        auto publish = static_cast<std::int64_t>(bytes.value);
+        if (seam_matches && mapped >= 0) {
+            const auto available =
+                static_cast<std::int64_t>(result.response.pcm.size()) - mapped;
+            // Only the true audio range end lacks a right guard; elsewhere a short
+            // mapping still means an unproven position.
+            if (available < publish && payload.end.value == audio_.end.value && available > 0 &&
+                publish - available <= PlaybackPolicy::maximum_tail_shortfall_frames * 4)
+                publish = available;
+        }
+        attempt_diag.displacement = displacement;
+        attempt_diag.mapped = mapped;
+        attempt_diag.publish = publish;
+        seam_matches = seam_matches && mapped >= 0 &&
+                       static_cast<std::uint64_t>(mapped + publish) <= result.response.pcm.size();
         if (seam_matches) {
             const auto charge = result.response.memory_charge;
             if (!budget_.reserve(charge)) {
@@ -211,8 +247,10 @@ PlaybackRead PlaybackSession::read(ReadBackend &backend, AudioRange payload, Sec
             saved.observation = result.response.observation;
             auto &pcm = result.response.pcm;
             std::move(pcm.begin() + mapped,
-                      pcm.begin() + mapped + static_cast<std::ptrdiff_t>(bytes.value), pcm.begin());
-            pcm.resize(static_cast<std::size_t>(bytes.value));
+                      pcm.begin() + mapped + static_cast<std::ptrdiff_t>(publish), pcm.begin());
+            pcm.resize(static_cast<std::size_t>(publish));
+            result.tail_shortfall_frames =
+                static_cast<std::uint32_t>((static_cast<std::int64_t>(bytes.value) - publish) / 4);
             const auto status = publication_status();
             if (status != ReadError::None) {
                 destroy_pcm(saved, budget_);

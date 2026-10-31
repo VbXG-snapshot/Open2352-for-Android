@@ -2,7 +2,10 @@
 package org.open2352.player.rip.secure
 
 /** Exclusive cd-reader worker owns read/reset/finalization. Only cancel is concurrent.
- * Output is exactly the requested sectors; failure throws without publishing partial PCM.
+ * Output is exactly the requested sectors, except that the final block of a continuous
+ * audio range may omit up to [NativePlaybackReader.MAXIMUM_TAIL_SHORTFALL_FRAMES] trailing
+ * frames that drift placed beyond the range end (never filled). Failure throws without
+ * publishing partial PCM.
  */
 interface PlaybackReader {
     /** Sticky playback-only nominal origin; not archival or independent-read evidence. */
