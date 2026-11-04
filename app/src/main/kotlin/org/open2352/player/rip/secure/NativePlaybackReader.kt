@@ -50,10 +50,6 @@ class NativePlaybackReader(private val drive: Drive, private val toc: Toc,
         }
         if (handle == 0L) {
             positionUnverified = false
-            // #region agent log (Open2352.Playback channel: session/range lifecycle, H2/H5)
-            org.open2352.player.diag.DiagLog.i("Open2352.Playback", "CREATE range=$begin..$end lba=$lba generation=$generation")
-            // #endregion
-            org.open2352.player.diag.DiagLog.filePath?.let { NativeBridge.setDiagnosticFile(it) }
             handle = NativeBridge.createPlayback(begin, end, generation)
             lifetime.install(handle)
             if (cancelled) lifetime.cancel()
@@ -77,11 +73,6 @@ class NativePlaybackReader(private val drive: Drive, private val toc: Toc,
                 3 -> ScsiFault.SHORT_DATA
                 else -> ScsiFault.PROTOCOL
             }
-            // #region agent log (Open2352.Playback channel: Kotlin-side rejection, H4)
-            org.open2352.player.diag.DiagLog.w("Open2352.Playback", "REJECT lba=$lba sectors=$sectors range=$begin..$end " +
-                "meta=${metadata.joinToString(",")} pcm=${pcm.size} expected=${sectors * 2352L - shortfall * 4L} " +
-                "shortfallLegal=$shortfallLegal queued=$queuedSectors")
-            // #endregion
             throw ScsiException("Playback error ${metadata[0]}, extra reads ${metadata[1]}", fault = fault)
         }
         // Older native libraries provide only the first three fields.
@@ -89,9 +80,6 @@ class NativePlaybackReader(private val drive: Drive, private val toc: Toc,
         return pcm
     }
     override fun reset() {
-        // #region agent log (Open2352.Playback channel: seek resets history, H5)
-        org.open2352.player.diag.DiagLog.i("Open2352.Playback", "RESET handle=${handle != 0L} range=$rangeBegin..$rangeEnd")
-        // #endregion
         if (handle != 0L) NativeBridge.resetPlayback(handle)
         positionUnverified = false
     }

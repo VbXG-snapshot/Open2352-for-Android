@@ -90,18 +90,6 @@ PlaybackRead PlaybackSession::read(ReadBackend &backend, AudioRange payload, Sec
         started > std::numeric_limits<std::int64_t>::max() - PlaybackPolicy::transport_operation_ms
             ? std::numeric_limits<std::int64_t>::max()
             : started + PlaybackPolicy::transport_operation_ms;
-    auto &diag = result.diagnostic;
-    diag.audio_begin = audio_.begin.value;
-    diag.audio_end = audio_.end.value;
-    diag.payload_begin = payload.begin.value;
-    diag.payload_end = payload.end.value;
-    diag.request_begin = request.begin.value;
-    diag.request_end = request.end.value;
-    if (next_) {
-        diag.history_begin = history_.observation.requested_range.begin.value;
-        diag.history_end = history_.observation.requested_range.end.value;
-    }
-    diag.history_displacement = history_displacement_;
     ReadResponse silent_candidate;
     struct CandidateGuard {
         ReadResponse &response;
@@ -150,14 +138,6 @@ PlaybackRead PlaybackSession::read(ReadBackend &backend, AudioRange payload, Sec
         const MonotonicDeadline command_deadline{
             std::min(budget_.deadline().milliseconds, transport_deadline)};
         result.response = reader_.read_once(backend, request, attempt, 0, command_deadline);
-        auto &attempt_diag = diag.attempt[attempt];
-        diag.attempts = attempt + 1;
-        attempt_diag.request_begin = request.begin.value;
-        attempt_diag.request_end = request.end.value;
-        attempt_diag.layout = layout;
-        attempt_diag.error = static_cast<std::int32_t>(result.response.error);
-        attempt_diag.pcm_bytes = static_cast<std::int64_t>(result.response.pcm.size());
-        attempt_diag.silent_candidate = !silent_candidate.pcm.empty();
         if (result.response.error == ReadError::None) {
             const auto status = publication_status();
             if (status != ReadError::None) {
@@ -204,13 +184,6 @@ PlaybackRead PlaybackSession::read(ReadBackend &backend, AudioRange payload, Sec
                           window, cancellation_, budget_.comparison_interval(), &clock_, deadline);
             displacement = aligned.shift_frames + history_displacement_;
             seam_matches = aligned.acceptable && aligned.overlap_equal;
-            attempt_diag.aligned = true;
-            attempt_diag.acceptable = aligned.acceptable;
-            attempt_diag.ambiguous = aligned.ambiguous;
-            attempt_diag.single_sided = aligned.single_sided;
-            attempt_diag.overlap_equal = aligned.overlap_equal;
-            attempt_diag.differences = aligned.differences.has_value();
-            attempt_diag.shift_frames = aligned.shift_frames;
             if (aligned.error != ReadError::None)
                 result.response.error = aligned.error;
             if (!seam_matches && nominal_recovery_allowed && aligned.error == ReadError::None &&
@@ -270,9 +243,6 @@ PlaybackRead PlaybackSession::read(ReadBackend &backend, AudioRange payload, Sec
                 publish - available <= PlaybackPolicy::maximum_tail_shortfall_frames * 4)
                 publish = available;
         }
-        attempt_diag.displacement = displacement;
-        attempt_diag.mapped = mapped;
-        attempt_diag.publish = publish;
         seam_matches = seam_matches && mapped >= 0 &&
                        static_cast<std::uint64_t>(mapped + publish) <= result.response.pcm.size();
         if (seam_matches) {

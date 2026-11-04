@@ -38,15 +38,6 @@ class AboutCard(
             }
         }
         card.findViewById<TextView>(R.id.about_name).text = wordmark()
-        card.findViewById<View>(R.id.about_icon).apply {
-            // Adaptive launcher masks vary by OEM; About always displays a circle.
-            outlineProvider = object : android.view.ViewOutlineProvider() {
-                override fun getOutline(view: View, outline: android.graphics.Outline) {
-                    outline.setOval(0, 0, view.width, view.height)
-                }
-            }
-            clipToOutline = true
-        }
         val buttons = intArrayOf(
             R.id.about_btn_license,
             R.id.about_btn_source,

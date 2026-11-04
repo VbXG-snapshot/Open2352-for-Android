@@ -17,6 +17,13 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [23, 28, 37])
 class IconRippleButtonTest {
+    @Test fun lightThemeUsesDarkVisibleRippleInk() {
+        val context = android.view.ContextThemeWrapper(RuntimeEnvironment.getApplication(), R.style.Theme_Open2352_Light)
+        val ink = ThemeUtils.themeColor(context, android.R.attr.colorControlHighlight)
+        assertTrue("light surfaces need dark ripple ink", android.graphics.Color.red(ink) < 128)
+        assertTrue("ripple must not be transparent", android.graphics.Color.alpha(ink) >= 30)
+    }
+
     @Test fun everyMainAndTrackButtonCentersRippleOnIconInBothDirections() {
         val context = RuntimeEnvironment.getApplication()
         context.setTheme(R.style.Theme_Open2352)

@@ -36,6 +36,41 @@ class WindowInsetsTest {
         assertEquals(59, root.paddingBottom)
     }
 
+    @Test @Config(sdk = [28, 35, 37]) fun modalScrimDimsStatusBarAndRestoresItAfterClose() {
+        val activity = Robolectric.buildActivity(android.app.Activity::class.java).setup().visible().get()
+        activity.setTheme(org.open2352.player.R.style.Theme_Open2352_Light)
+        activity.setContentView(org.open2352.player.R.layout.activity_main)
+        val root = activity.findViewById<android.widget.FrameLayout>(org.open2352.player.R.id.screen)
+        ScreenAppearance.applySystemBars(activity, true, activity.window)
+        root.setPadding(0, 24, 0, 0)
+        root.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY))
+        root.layout(0, 0, 400, 800)
+        val scrim = root.findViewById<View>(org.open2352.player.R.id.about_scrim)
+        val bg = ThemeUtils.themeColor(activity, org.open2352.player.R.attr.cBg)
+        fun statusColor(): Int {
+            root.viewTreeObserver.dispatchOnPreDraw()
+            if (android.os.Build.VERSION.SDK_INT < 35) return activity.window.statusBarColor
+            val bitmap = android.graphics.Bitmap.createBitmap(400, 800, android.graphics.Bitmap.Config.ARGB_8888)
+            root.draw(android.graphics.Canvas(bitmap))
+            return bitmap.getPixel(200, 12)
+        }
+        assertEquals(bg, statusColor())
+        scrim.visibility = View.VISIBLE
+        root.measure(View.MeasureSpec.makeMeasureSpec(400, View.MeasureSpec.EXACTLY),
+            View.MeasureSpec.makeMeasureSpec(800, View.MeasureSpec.EXACTLY))
+        root.layout(0, 0, 400, 800)
+        scrim.alpha = 1f
+        val dimmed = statusColor()
+        assertTrue("status bar must darken with modal scrim: bg=$bg actual=$dimmed width=${scrim.width} padding=${root.paddingTop} shown=${scrim.isShown}", android.graphics.Color.red(dimmed) < android.graphics.Color.red(bg) - 40)
+        scrim.alpha = 0.5f
+        val halfway = statusColor()
+        assertTrue(android.graphics.Color.red(halfway) > android.graphics.Color.red(dimmed))
+        assertTrue(android.graphics.Color.red(halfway) < android.graphics.Color.red(bg))
+        scrim.visibility = View.GONE
+        assertEquals(bg, statusColor())
+    }
+
     @Test fun openOverlayCardRepositionsInsideKeyboardReducedHost() {
         val activity = Robolectric.buildActivity(android.app.Activity::class.java).create().get()
         val host = android.widget.FrameLayout(activity)

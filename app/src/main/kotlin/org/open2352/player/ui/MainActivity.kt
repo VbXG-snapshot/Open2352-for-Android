@@ -82,9 +82,6 @@ open class MainActivity : Activity() {
         val lightTheme = ThemeUtils.isLight(this, themeMode)
         setTheme(if (lightTheme) R.style.Theme_Open2352_Light else R.style.Theme_Open2352)
         super.onCreate(savedInstanceState)
-        // #region agent log (field diagnostics session start)
-        org.open2352.player.diag.DiagLog.init(applicationContext)
-        // #endregion
         val retained = lastNonConfigurationInstance as? Session
         pendingUi = retained?.ui
         if (retained != null) albumSession = retained.album
@@ -201,12 +198,6 @@ open class MainActivity : Activity() {
             wordmark = { screen.appearance.wordmark() }
         )
         about.bindSettings(findViewById(R.id.btn_settings), ::selectTheme)
-        // #region agent log (field diagnostics export entry)
-        findViewById<android.widget.TextView>(R.id.settings_diag_export).apply {
-            text = "导出诊断日志 · ${org.open2352.player.diag.DiagLog.sessionId}"
-            setOnClickListener { exportDiagnostics() }
-        }
-        // #endregion
         val settingsState = savedInstanceState?.getBundle("settings_state")
             ?: if (savedInstanceState?.getBoolean("settings_visible") == true) Bundle() else null
         settingsState?.let { about.restore(it, findViewById(R.id.btn_settings)) }
@@ -405,26 +396,6 @@ open class MainActivity : Activity() {
         if (requestCode == REQ_STORAGE) ripCoordinator.onStorageResult(grantResults)
     }
 
-    // #region agent log (field diagnostics export: Download on API 29+, picker below)
-    private fun exportDiagnostics() {
-        val name = "Open2352-${org.open2352.player.diag.DiagLog.sessionId}.txt"
-        if (Build.VERSION.SDK_INT >= 29) {
-            val context = applicationContext
-            Thread({
-                val message = try {
-                    org.open2352.player.meta.MetadataLogExporter.saveDownloads(context.contentResolver, name,
-                        org.open2352.player.diag.DiagLog.bundle(context))
-                    "诊断日志已保存到 Download/$name"
-                } catch (e: Exception) { "诊断日志导出失败：${e.message ?: e.javaClass.simpleName}" }
-                mainHandler.post { screen.toast(message) }
-            }, "diag-export").start()
-        } else try {
-            startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
-                addCategory(Intent.CATEGORY_OPENABLE); type = "text/plain"; putExtra(Intent.EXTRA_TITLE, name)
-            }, REQ_DIAG_LOG)
-        } catch (e: Exception) { screen.toast("诊断日志导出失败：${e.message}") }
-    }
-    // #endregion
 
     protected override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
         super.onActivityResult(requestCode, resultCode, data)
@@ -435,20 +406,6 @@ open class MainActivity : Activity() {
                 resumeBatteryRequest()
             }
             REQ_METADATA_LOG -> metadataFeedback.onDocumentResult(resultCode, data)
-            // #region agent log (field diagnostics export result, API < 29)
-            REQ_DIAG_LOG -> {
-                val uri = data?.data
-                if (resultCode != RESULT_OK || uri == null) { screen.toast("已取消导出诊断日志"); return }
-                val text = org.open2352.player.diag.DiagLog.bundle(applicationContext)
-                Thread({
-                    val message = try {
-                        org.open2352.player.meta.MetadataLogExporter.write(applicationContext.contentResolver, uri, text)
-                        "诊断日志已导出"
-                    } catch (e: Exception) { "诊断日志导出失败：${e.message}" }
-                    mainHandler.post { screen.toast(message) }
-                }, "diag-export").start()
-            }
-            // #endregion
             REQ_COVER_FOLDER -> ripCoordinator.onCoverFolderResult(resultCode, data)
             REQ_COVER -> {
                 if (activityDestroyed) return
@@ -548,7 +505,6 @@ open class MainActivity : Activity() {
     companion object {
         private const val REQ_BATTERY = 1006
         const val REQ_METADATA_LOG = 1005
-        const val REQ_DIAG_LOG = 1007
         const val REQ_NOTIFICATIONS = 1004
         const val REQ_STORAGE = 1001
         const val REQ_COVER = 1002

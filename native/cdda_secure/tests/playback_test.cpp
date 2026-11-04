@@ -133,9 +133,9 @@ int main() {
                 // Approved policy change: an unprovable seam no longer pauses playback;
                 // it is published only as an explicit unverified alignment fallback.
                 // The widened (+-1176, 8/8 guard) reread may now anchor it uniquely.
-                const auto &last = result.diagnostic.attempt[result.diagnostic.attempts - 1];
-                const bool widened_anchor = !result.alignment_fallback && last.layout == 1 &&
-                                            last.acceptable && result.additional_reads == 1;
+                const bool widened_anchor = !result.alignment_fallback &&
+                                            !result.position_unverified &&
+                                            result.additional_reads == 1;
                 const bool unverified = result.alignment_fallback && result.position_unverified;
                 if (result.paused || result.response.pcm.size() != 16 * bytes_per_sector ||
                     !(widened_anchor || unverified))

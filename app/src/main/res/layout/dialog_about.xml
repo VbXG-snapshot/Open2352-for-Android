@@ -30,7 +30,8 @@
                 android:id="@+id/about_icon"
                 android:layout_width="88dp"
                 android:layout_height="88dp"
-                android:src="@mipmap/ic_launcher_round" />
+                android:scaleType="fitCenter"
+                android:src="@drawable/about_app_icon" />
 
             <TextView
                 android:id="@+id/about_name"
@@ -47,18 +48,6 @@
                 android:text="@string/about_version"
                 android:textColor="?attr/cMuted"
                 android:textSize="13sp" />
-
-            <!-- #region agent log: field diagnostics export -->
-            <TextView
-                android:id="@+id/settings_diag_export"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="8dp"
-                android:background="?android:attr/selectableItemBackground"
-                android:padding="6dp"
-                android:textColor="?attr/cMuted"
-                android:textSize="12sp" />
-            <!-- #endregion -->
         </LinearLayout>
 
         <LinearLayout

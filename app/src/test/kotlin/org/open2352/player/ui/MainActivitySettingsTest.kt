@@ -359,6 +359,82 @@ class MainActivitySettingsTest : MainActivityFixture() {
         assertTrue(info.contains("非离散档位"))
     }
 
+    @Test fun reopenedAppSettingsDuringReadingOutlivePreviousDismissAnimation() = reopenedAppSettings(400, 800)
+    @Test fun reopenedAppSettingsDuringReadingOnFold() = reopenedAppSettings(873, 903)
+    @Test fun reopenedAppSettingsDuringReadingOnTablet() = reopenedAppSettings(990, 640)
+
+    private fun reopenedAppSettings(width: Int, height: Int) {
+        launch(true); bind(); resizeBook(width, height)
+        val about = MainActivity::class.java.getDeclaredField("about").apply { isAccessible = true }
+            .get(activity) as org.open2352.player.ui.about.AboutCard
+        click(R.id.btn_settings); settle()
+        activity.findViewById<View>(R.id.about_card).viewTreeObserver.dispatchOnPreDraw()
+        settle()
+        about.javaClass.getDeclaredField("openedAt").apply { isAccessible = true }.setLong(about, 0)
+        activity.onBackPressed()
+        val oldClose = RevealsTest.RevealFactory.animation!!
+        state = org.open2352.player.engine.CdPlayer.STATE_READING_TOC
+        engineListeners.last().onState(state)
+        // A new user entry supersedes the outgoing session before its close completes.
+        click(R.id.btn_settings)
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        resizeBook(width, height)
+        activity.findViewById<View>(R.id.about_card).viewTreeObserver.dispatchOnPreDraw()
+        oldClose.end()
+        settle()
+        assertEquals("Old close must not hide reopened Settings", View.VISIBLE,
+            activity.findViewById<View>(R.id.about_scrim).visibility)
+        assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.about_card).visibility)
+        assertEquals(1f, activity.findViewById<View>(R.id.about_scrim).alpha, .01f)
+        assertEquals(0, stops); assertEquals(0, releases); assertTrue(commands.isEmpty())
+    }
+
+    @Test fun appSettingsOpenedConnectingStayOpenAcrossUpdates() =
+        appSettingsStayOpenAcrossUpdates(org.open2352.player.engine.CdPlayer.STATE_CONNECTING)
+
+    @Test fun appSettingsOpenedReadingStayOpenAcrossUpdates() =
+        appSettingsStayOpenAcrossUpdates(org.open2352.player.engine.CdPlayer.STATE_READING_TOC)
+
+    private fun appSettingsStayOpenAcrossUpdates(openingState: Int) {
+        launch(true); bind()
+        val listener = engineListeners.last()
+        for ((width, height) in listOf(400 to 800, 873 to 903, 990 to 640)) {
+            state = openingState
+            listener.onState(state)
+            resizeBook(width, height)
+            click(R.id.btn_settings)
+            settle(); resizeBook(width, height)
+            activity.findViewById<View>(R.id.about_card).viewTreeObserver.dispatchOnPreDraw()
+            settle()
+            fun visible(stage: String) {
+                assertEquals(stage, View.VISIBLE, activity.findViewById<View>(R.id.about_scrim).visibility)
+                assertEquals(stage, View.VISIBLE, activity.findViewById<View>(R.id.about_card).visibility)
+                assertEquals(stage, 1f, activity.findViewById<View>(R.id.about_scrim).alpha, .01f)
+            }
+            visible("opened while connecting $width")
+            state = org.open2352.player.engine.CdPlayer.STATE_READING_TOC
+            repeat(3) { listener.onState(state); resizeBook(width, height); settle() }
+            visible("reading $width")
+            listener.onTrackList(toc)
+            deliver(callbacks.lastIndex, "Read complete")
+            state = org.open2352.player.engine.CdPlayer.STATE_READY
+            listener.onState(state)
+            settle(); resizeBook(width, height)
+            visible("metadata $width")
+            // Live fold/rotation must not dismiss the modal either.
+            resizeBook(if (width == 400) 873 else 400, if (width == 400) 903 else 800)
+            settle()
+            visible("reflow $width")
+            val about = MainActivity::class.java.getDeclaredField("about").apply { isAccessible = true }.get(activity)
+            about.javaClass.getDeclaredField("openedAt").apply { isAccessible = true }.setLong(about, 0)
+            activity.onBackPressed()
+            settle()
+            assertEquals(View.GONE, activity.findViewById<View>(R.id.about_scrim).visibility)
+        }
+        assertEquals(0, stops); assertEquals(0, releases)
+        assertEquals(0, ripStarts); assertEquals(0, ripCancels); assertTrue(commands.isEmpty())
+    }
+
     private fun settle() {
         Shadows.shadowOf(Looper.getMainLooper()).idleFor(1, TimeUnit.SECONDS)
         awaitHandoff()

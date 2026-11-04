@@ -8,8 +8,6 @@ object NativeBridge {
     external fun readPlayback(handle: Long, callbacks: Any, begin: Int, sectors: Int,
                               queued: Int, exhaustion: Long): Array<Any>
     external fun resetPlayback(handle: Long)
-    /** Field diagnostics: native playback lines append to this session file. */
-    external fun setDiagnosticFile(path: String)
     external fun probeCache(handle: Long, callbacks: NativeCallbackContract,
                             identity: LongArray, extents: IntArray): LongArray
     external fun extractV2(handle: Long, callbacks: NativeCallbackContract, begin: Int, end: Int,

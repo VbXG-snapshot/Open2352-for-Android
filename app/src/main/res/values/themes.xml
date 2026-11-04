@@ -3,6 +3,7 @@
     <!-- 暗色为基准主题；亮色覆写同一组槽位。手动切换在 MainActivity 里 setTheme -->
     <style name="Theme.Open2352" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/c_bg_dark</item>
+        <item name="android:colorControlHighlight">#33FFFFFF</item>
         <item name="cBg">@color/c_bg_dark</item>
         <item name="cSurface">@color/c_surface_dark</item>
         <item name="cSurface2">@color/c_surface2_dark</item>
@@ -18,6 +19,7 @@
 
     <style name="Theme.Open2352.Light">
         <item name="android:windowBackground">@color/c_bg_light</item>
+        <item name="android:colorControlHighlight">#33000000</item>
         <item name="cBg">@color/c_bg_light</item>
         <item name="cSurface">@color/c_surface_light</item>
         <item name="cSurface2">@color/c_surface2_light</item>

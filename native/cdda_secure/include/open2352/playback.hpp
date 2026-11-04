@@ -17,26 +17,7 @@ struct PlaybackPolicy {
         return queued.value <= 300;
     }
 };
-// Diagnostic snapshot of one read attempt; observational only, never consulted.
-struct PlaybackAttemptDiagnostic {
-    std::int32_t error{-1};
-    bool aligned{false}, acceptable{false}, ambiguous{false}, single_sided{false};
-    bool overlap_equal{false}, differences{false}, silent_candidate{false};
-    std::int32_t shift_frames{0};
-    std::int64_t displacement{0}, mapped{0}, pcm_bytes{0}, publish{0};
-    // Actual guarded request of this attempt (0 nominal, 1 widened, 2 previous-block).
-    std::int64_t request_begin{0}, request_end{0};
-    std::int32_t layout{0};
-};
-struct PlaybackDiagnostic {
-    std::int64_t audio_begin{0}, audio_end{0}, payload_begin{0}, payload_end{0};
-    std::int64_t request_begin{0}, request_end{0}, history_begin{-1}, history_end{-1};
-    std::int64_t history_displacement{0};
-    std::uint32_t attempts{0};
-    std::array<PlaybackAttemptDiagnostic, 3> attempt{};
-};
 struct PlaybackRead {
-    PlaybackDiagnostic diagnostic;
     ReadResponse response;
     Quality quality{Quality::ReadOnly};
     bool paused{false};

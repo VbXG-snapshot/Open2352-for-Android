@@ -224,9 +224,10 @@ class CardHost(private val root: FrameLayout, private val fallbackAnchor: View) 
         if (disposed) return
         val target = anchor ?: fallbackAnchor
         anchors[scrim] = target
+        // Floating overlays (Settings) need the same close/reopen ownership as forms.
+        sessions[scrim] = ++nextSession
         val form = forms[scrim]
         if (form != null) {
-            sessions[scrim] = ++nextSession
             transitions.remove(scrim)
             active?.takeIf { it !== form }?.let {
                 detachResident(it); it.scrim.visibility = View.GONE; it.scroll.visibility = View.GONE
@@ -272,6 +273,7 @@ class CardHost(private val root: FrameLayout, private val fallbackAnchor: View) 
     fun restoreOverlay(scrim: View, card: View, anchor: View, origin: IntArray) {
         if (disposed) return
         anchors[scrim] = anchor
+        sessions[scrim] = ++nextSession
         transitions.remove(scrim)
         requestedHeights[card] = card.layoutParams.height
         scrim.visibility = View.VISIBLE
@@ -322,8 +324,10 @@ class CardHost(private val root: FrameLayout, private val fallbackAnchor: View) 
             return
         }
         if (scrim.visibility != View.VISIBLE) { then?.run(); return }
+        transitions.remove(scrim)
+        val session = sessions[scrim]
         Reveals.closeIfCurrent(scrim, card, origin[0], origin[1],
-            Runnable { if (!disposed) then?.run() }, { !disposed })
+            Runnable { if (!disposed) then?.run() }, { !disposed && sessions[scrim] == session })
     }
 
     private fun bounds(anchor: View): Rect {

@@ -190,10 +190,14 @@ class ScreenAppearance(
             window.statusBarColor = bg
             window.navigationBarColor = bg
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
-            if (light && Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                window.decorView.systemUiVisibility = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+                val mask = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR or
                     (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR else 0)
+                window.decorView.systemUiVisibility = (window.decorView.systemUiVisibility and mask.inv()) or
+                    (if (light) mask else 0)
             }
+            val contentRoot = window.decorView.findViewById<android.view.ViewGroup>(android.R.id.content).getChildAt(0)
+            if (contentRoot != null) bindStatusScrims(context, window, contentRoot, bg)
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             if (Build.VERSION.SDK_INT >= 35) {
                 window.setDecorFitsSystemWindows(false)
@@ -216,6 +220,45 @@ class ScreenAppearance(
                     insets
                 }
                 root.requestApplyInsets()
+            }
+        }
+
+        /** Mirror the actual modal alpha every frame, including interrupted reveals and restores.
+         * Keep the content's safe insets and pane-local hit testing unchanged. */
+        private fun bindStatusScrims(context: Context, window: Window, root: View, bg: Int) {
+            val host = root.findViewById<View>(R.id.overlay_root) ?: return
+            val scrims = listOf(R.id.rip_scrim, R.id.edit_scrim, R.id.about_scrim)
+                .mapNotNull { root.findViewById<View>(it) }
+            val color = context.resources.getColor(R.color.c_scrim)
+            // ColorDrawable.setAlpha multiplies its base color alpha; start opaque.
+            val strips = scrims.map { android.graphics.drawable.ColorDrawable(color or 0xFF000000.toInt()) }
+            if (Build.VERSION.SDK_INT >= 35) strips.forEach { root.overlay.add(it) }
+            val rootLocation = IntArray(2)
+            val location = IntArray(2)
+            root.viewTreeObserver.addOnPreDrawListener {
+                root.getLocationOnScreen(rootLocation)
+                var remaining = 1f
+                scrims.forEachIndexed { index, scrim ->
+                    val alpha = if (host.isShown && scrim.visibility == View.VISIBLE) scrim.alpha.coerceIn(0f, 1f) else 0f
+                    remaining *= 1f - alpha * android.graphics.Color.alpha(color) / 255f
+                    if (Build.VERSION.SDK_INT >= 35) {
+                        scrim.getLocationOnScreen(location)
+                        val left = (location[0] - rootLocation[0]).coerceAtLeast(0)
+                        val strip = strips[index]
+                        strip.setBounds(left, 0, (left + scrim.width).coerceAtMost(root.width), root.paddingTop)
+                        val opacity = (android.graphics.Color.alpha(color) * alpha).toInt()
+                        if (strip.alpha != opacity) strip.alpha = opacity
+                    }
+                }
+                if (Build.VERSION.SDK_INT < 35) {
+                    val dim = 1f - remaining
+                    val result = android.graphics.Color.rgb(
+                        (android.graphics.Color.red(bg) * remaining + android.graphics.Color.red(color) * dim).toInt(),
+                        (android.graphics.Color.green(bg) * remaining + android.graphics.Color.green(color) * dim).toInt(),
+                        (android.graphics.Color.blue(bg) * remaining + android.graphics.Color.blue(color) * dim).toInt())
+                    if (window.statusBarColor != result) window.statusBarColor = result
+                }
+                true
             }
         }
 

@@ -2,12 +2,7 @@
 #include "open2352/extraction.hpp"
 #include "open2352/cache_probe.hpp"
 #include "open2352/playback.hpp"
-#include <android/log.h>
 #include <chrono>
-#include <cstdarg>
-#include <cstdio>
-#include <ctime>
-#include <string>
 #include <jni.h>
 #include <limits>
 #include <memory>
@@ -15,30 +10,6 @@
 #include <unordered_map>
 using namespace open2352;
 namespace {
-// #region agent log (field diagnostics: logcat + DiagLog session file)
-std::mutex diag_mutex;
-std::string diag_path;
-__attribute__((format(printf, 2, 3))) void diag(int priority, const char *format, ...) {
-  char line[768];
-  va_list args;
-  va_start(args, format);
-  std::vsnprintf(line, sizeof line, format, args);
-  va_end(args);
-  __android_log_write(priority, "Open2352.Playback", line);
-  std::lock_guard<std::mutex> lock(diag_mutex);
-  if (diag_path.empty()) return;
-  if (auto *out = std::fopen(diag_path.c_str(), "a")) {
-    const auto now = std::chrono::system_clock::to_time_t(std::chrono::system_clock::now());
-    std::tm local{};
-    localtime_r(&now, &local);
-    char stamp[32];
-    std::strftime(stamp, sizeof stamp, "%m-%d %H:%M:%S", &local);
-    std::fprintf(out, "%s native %c Open2352.Playback: %s\n", stamp,
-                 priority >= ANDROID_LOG_WARN ? 'W' : 'I', line);
-    std::fclose(out);
-  }
-}
-// #endregion
 struct Clock final : MonotonicClock {
   std::int64_t now_ms() const noexcept override {
     return std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -641,19 +612,6 @@ Java_org_open2352_player_rip_secure_NativeBridge_createPlayback(
     return 0;
   }
 }
-// #region agent log (field diagnostics: session file path from DiagLog)
-extern "C" JNIEXPORT void JNICALL
-Java_org_open2352_player_rip_secure_NativeBridge_setDiagnosticFile(JNIEnv *env, jobject, jstring path) {
-  if (!path) return;
-  const char *chars = env->GetStringUTFChars(path, nullptr);
-  if (!chars) return;
-  {
-    std::lock_guard<std::mutex> lock(diag_mutex);
-    diag_path = chars;
-  }
-  env->ReleaseStringUTFChars(path, chars);
-}
-// #endregion
 extern "C" JNIEXPORT void JNICALL
 Java_org_open2352_player_rip_secure_NativeBridge_resetPlayback(JNIEnv *env,
                                                                jobject,
@@ -696,52 +654,6 @@ Java_org_open2352_player_rip_secure_NativeBridge_readPlayback(
       SharedBudget &budget;
       ~ChargeGuard() { destroy_pcm(response, budget); }
     } guard{result.response, state.budget};
-    // #region agent log (Open2352.Playback channel: near-end drift trace, H1/H2/H3)
-    {
-      const auto &d = result.diagnostic;
-      const auto last = d.attempts == 0 ? 0u : d.attempts - 1;
-      if (!result.paused && result.tail_shortfall_frames == 0 &&
-          d.audio_end - d.payload_end <= 750)
-        diag(ANDROID_LOG_INFO,
-            "NEAR err=%d extra=%u payload=%lld..%lld audio_end=%lld request=%lld..%lld "
-            "hdisp=%lld disp=%lld shift=%d bytes=%lld unverified=%d",
-            static_cast<int>(result.response.error), result.additional_reads,
-            static_cast<long long>(d.payload_begin), static_cast<long long>(d.payload_end),
-            static_cast<long long>(d.audio_end), static_cast<long long>(d.request_begin),
-            static_cast<long long>(d.request_end), static_cast<long long>(d.history_displacement),
-            static_cast<long long>(d.attempt[last].displacement), d.attempt[last].shift_frames,
-            static_cast<long long>(d.attempt[last].pcm_bytes), result.position_unverified ? 1 : 0);
-    }
-    // #endregion
-    if (result.paused || result.tail_shortfall_frames != 0 || result.alignment_fallback ||
-        result.additional_reads != 0) {
-      // Temporary diagnostics for intermittent end-of-track Protocol pauses.
-      const auto &d = result.diagnostic;
-      diag(ANDROID_LOG_WARN,
-          "%s err=%d extra=%u short=%u audio=%lld..%lld payload=%lld..%lld "
-          "request=%lld..%lld history=%lld..%lld hdisp=%lld attempts=%u",
-          result.paused ? "PAUSE" : result.alignment_fallback ? "UNVERIFIED"
-              : result.tail_shortfall_frames != 0 ? "TAIL" : "RECOVERED",
-          static_cast<int>(result.response.error),
-          result.additional_reads, result.tail_shortfall_frames,
-          static_cast<long long>(d.audio_begin), static_cast<long long>(d.audio_end),
-          static_cast<long long>(d.payload_begin), static_cast<long long>(d.payload_end),
-          static_cast<long long>(d.request_begin), static_cast<long long>(d.request_end),
-          static_cast<long long>(d.history_begin), static_cast<long long>(d.history_end),
-          static_cast<long long>(d.history_displacement), d.attempts);
-      for (std::uint32_t i = 0; i < d.attempts && i < d.attempt.size(); ++i) {
-        const auto &a = d.attempt[i];
-        diag(ANDROID_LOG_WARN,
-            "  #%u err=%d bytes=%lld aligned=%d acceptable=%d ambiguous=%d single=%d "
-            "overlap_eq=%d diffs=%d silent=%d shift=%d disp=%lld mapped=%lld publish=%lld "
-            "layout=%d req=%lld..%lld",
-            i, a.error, static_cast<long long>(a.pcm_bytes), a.aligned, a.acceptable,
-            a.ambiguous, a.single_sided, a.overlap_equal, a.differences,
-            a.silent_candidate, a.shift_frames, static_cast<long long>(a.displacement),
-            static_cast<long long>(a.mapped), static_cast<long long>(a.publish), a.layout,
-            static_cast<long long>(a.request_begin), static_cast<long long>(a.request_end));
-      }
-    }
     if (env->ExceptionCheck())
       return nullptr;
     auto object_type = env->FindClass("java/lang/Object");
