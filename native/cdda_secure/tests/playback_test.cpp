@@ -130,8 +130,16 @@ int main() {
             const auto start = 20 + 16LL * displacement_sectors;
             auto result = player.read(drive, {{start}, {start + 16}}, {75}, {5100});
             if (displacement_sectors == 4) {
-                if (!result.paused || result.response.pcm.capacity())
-                    throw std::runtime_error("unsafe actual mapped boundary bypassed by nominal zero seam");
+                // Approved policy change: an unprovable seam no longer pauses playback;
+                // it is published only as an explicit unverified alignment fallback.
+                // The widened (+-1176, 8/8 guard) reread may now anchor it uniquely.
+                const auto &last = result.diagnostic.attempt[result.diagnostic.attempts - 1];
+                const bool widened_anchor = !result.alignment_fallback && last.layout == 1 &&
+                                            last.acceptable && result.additional_reads == 1;
+                const bool unverified = result.alignment_fallback && result.position_unverified;
+                if (result.paused || result.response.pcm.size() != 16 * bytes_per_sector ||
+                    !(widened_anchor || unverified))
+                    throw std::runtime_error("unprovable displaced seam neither widened nor played unverified");
             } else if (result.paused || !result.position_unverified || result.additional_reads != 1) {
                 throw std::runtime_error("safe nonzero prior displacement was not nominally reacquired");
             }
@@ -189,10 +197,26 @@ int main() {
             destroy_pcm(first.response, ledger);
             const auto history_charge = ledger.memory_used().value;
             auto recovered = player.read(drive, {{148239}, {148255}}, {75}, {5100});
+            if (fault == 3 || fault == 4) {
+                // Unprovable (non-zero "silence" / periodic) seam: approved policy plays it
+                // unverified instead of pausing. Contradicting rereads still pause (1, 2).
+                if (recovered.paused || !recovered.alignment_fallback || !recovered.position_unverified ||
+                    recovered.response.pcm.size() != 16 * bytes_per_sector)
+                    throw std::runtime_error("unprovable silent seam not played as unverified fallback fault=" +
+                                             std::to_string(fault));
+                destroy_pcm(recovered.response, ledger);
+                player.reset();
+                if (ledger.memory_used().value) throw std::runtime_error("fallback retained charges");
+                continue;
+            }
             if (fault != 0) {
                 if (!recovered.paused || recovered.response.pcm.capacity() ||
                     ledger.memory_used().value != history_charge || drive.calls > 4)
-                    throw std::runtime_error("unsafe silent reacquisition published/leaked");
+                    throw std::runtime_error("unsafe silent reacquisition published/leaked fault=" +
+                        std::to_string(fault) + " paused=" + std::to_string(recovered.paused) +
+                        " fb=" + std::to_string(recovered.alignment_fallback) + " calls=" +
+                        std::to_string(drive.calls) + " err=" +
+                        std::to_string(static_cast<int>(recovered.response.error)));
                 if ((fault == 1 || fault == 2) && drive.calls != 3)
                     throw std::runtime_error("reread disagreement bypassed");
                 player.reset();
@@ -554,6 +578,54 @@ int main() {
             if (!paused)
                 throw std::runtime_error("partial right guard drift fixture did not pause");
             player.reset();
+        }
+        // Field regression (debug-442888/f6b521): low-information track tails never
+        // yield a unique seam mapping. Playback must widen the layout, reread across
+        // the previous block, and finally keep playing marked unverified, not pause.
+        {
+            VirtualClock time;
+            Cancellation stop;
+            SharedBudget ledger({}, time);
+            const DeviceIdentity device{1, 2, 3, 4};
+            ReadSession reads(device, {{0}, {200}}, ledger, stop);
+            struct QuietTailBackend final : ReadBackend {
+                std::vector<AudioRange> ranges;
+                SectorCount maximum_sectors() const noexcept override { return {32}; }
+                ReadResponse read_once(const ReadRequest &request, const Cancellation &) override {
+                    ranges.push_back(request.range);
+                    ReadResponse response;
+                    response.observation = {request.range, request.identity, request.sequence,
+                                            request.pass, request.cache_epoch, 0};
+                    response.pcm = generate_pcm(request.range, 17, Wave::Periodic);
+                    return response;
+                }
+            } drive;
+            PlaybackSession player({{0}, {200}}, reads, ledger, time, stop);
+            auto first = player.read(drive, {{20}, {36}}, {75}, {5100});
+            if (first.paused) throw std::runtime_error("quiet tail fixture first block paused");
+            destroy_pcm(first.response, ledger);
+            auto tail = player.read(drive, {{36}, {52}}, {75}, {5100});
+            if (tail.paused || tail.response.error != ReadError::None ||
+                tail.response.pcm.size() != 16 * bytes_per_sector)
+                throw std::runtime_error("quiet tail paused instead of unverified playback");
+            if (!tail.position_unverified || !tail.alignment_fallback || tail.additional_reads != 2)
+                throw std::runtime_error("quiet tail fallback not marked unverified");
+            const std::vector<std::pair<std::int64_t, std::int64_t>> expected{
+                {16, 40}, {32, 56}, {28, 60}, {24, 56}};
+            if (drive.ranges.size() != expected.size())
+                throw std::runtime_error("quiet tail read count wrong");
+            for (std::size_t i = 0; i < expected.size(); ++i)
+                if (drive.ranges[i].begin.value != expected[i].first ||
+                    drive.ranges[i].end.value != expected[i].second)
+                    throw std::runtime_error("quiet tail retry layout not widened/previous-block reread at " +
+                                             std::to_string(i));
+            destroy_pcm(tail.response, ledger);
+            auto following = player.read(drive, {{52}, {68}}, {75}, {5100});
+            if (following.paused || following.response.pcm.size() != 16 * bytes_per_sector)
+                throw std::runtime_error("playback stopped after unverified quiet tail");
+            destroy_pcm(following.response, ledger);
+            player.reset();
+            if (ledger.memory_used().value) throw std::runtime_error("quiet tail fallback leaked charges");
         }
         VirtualClock clock;
         Cancellation cancellation;

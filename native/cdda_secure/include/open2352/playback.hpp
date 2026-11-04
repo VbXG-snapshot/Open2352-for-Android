@@ -24,6 +24,9 @@ struct PlaybackAttemptDiagnostic {
     bool overlap_equal{false}, differences{false}, silent_candidate{false};
     std::int32_t shift_frames{0};
     std::int64_t displacement{0}, mapped{0}, pcm_bytes{0}, publish{0};
+    // Actual guarded request of this attempt (0 nominal, 1 widened, 2 previous-block).
+    std::int64_t request_begin{0}, request_end{0};
+    std::int32_t layout{0};
 };
 struct PlaybackDiagnostic {
     std::int64_t audio_begin{0}, audio_end{0}, payload_begin{0}, payload_end{0};
@@ -42,6 +45,9 @@ struct PlaybackRead {
     bool position_unverified{false};
     // Trailing frames omitted from a final block; pcm is shorter by this * 4 bytes.
     std::uint32_t tail_shortfall_frames{0};
+    // No unique seam mapping after widened/previous-block rereads: published at
+    // the previous displacement instead of pausing. Always position_unverified.
+    bool alignment_fallback{false};
 };
 // Never grants archival consistency. Caller supplies queue exhaustion deadline
 // and tracks actual output/underruns. Failed range pauses until explicit reset;
@@ -68,5 +74,8 @@ class PlaybackSession {
     std::optional<Lba> next_;
     bool paused_{false};
     bool position_unverified_{false};
+    // Previous block was published by alignment fallback; a further pure alignment
+    // failure falls back immediately instead of spending rereads on every block.
+    bool fallback_active_{false};
 };
 } // namespace open2352

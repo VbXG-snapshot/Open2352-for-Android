@@ -16,6 +16,7 @@ void PlaybackSession::reset() noexcept {
     destroy_pcm(history_, budget_);
     history_displacement_ = 0;
     position_unverified_ = false;
+    fallback_active_ = false;
 }
 PlaybackRead PlaybackSession::read(ReadBackend &backend, AudioRange payload, SectorCount queued,
                                    MonotonicDeadline exhaustion) {
@@ -45,11 +46,29 @@ PlaybackRead PlaybackSession::read(ReadBackend &backend, AudioRange payload, Sec
     }
     if (next_ && next_->value != payload.begin.value)
         reset();
-    const AudioRange request{
-        {std::max(audio_.begin.value, payload.begin.value - 4)},
-        {payload.end.value > audio_.end.value - 4 ? audio_.end.value : payload.end.value + 4}};
-    const auto first =
-        static_cast<std::size_t>(payload.begin.value - request.begin.value) * bytes_per_sector;
+    // Retry layouts mirror extraction's alignment-failure escalation:
+    // 0 nominal (4/4 guards, +-588), 1 widened (8/8 guards, +-1176),
+    // 2 previous-block reread: one contiguous command spanning most of the previous
+    // payload, so the seam overlaps louder, informative audio before a quiet tail.
+    const auto layout_request = [&](std::int32_t layout) {
+        const std::int64_t before = layout == 0 ? 4 : layout == 1 ? 8 : 12;
+        const std::int64_t after = layout == 1 ? 8 : 4;
+        AudioRange range{{std::max(audio_.begin.value, payload.begin.value - before)},
+                         {std::min(audio_.end.value, payload.end.value + after)}};
+        const auto cap = static_cast<std::int64_t>(backend.maximum_sectors().value);
+        while (range.end.value - range.begin.value > cap) {
+            if (range.end.value > payload.end.value &&
+                range.end.value - payload.end.value >= payload.begin.value - range.begin.value)
+                --range.end.value;
+            else if (range.begin.value < payload.begin.value)
+                ++range.begin.value;
+            else
+                break;
+        }
+        return range;
+    };
+    AudioRange request = layout_request(0);
+    std::int32_t layout = 0;
     const auto bytes = *pcm_bytes(payload);
     const auto recovery_deadline =
         exhaustion.milliseconds >= 100 ? exhaustion.milliseconds - 100 : 0;
@@ -89,9 +108,18 @@ PlaybackRead PlaybackSession::read(ReadBackend &backend, AudioRange payload, Sec
         SharedBudget &budget;
         ~CandidateGuard() { destroy_pcm(response, budget); }
     } candidate_guard{silent_candidate, budget_};
+    // Latest complete response whose only defect was a missing unique seam mapping.
+    ReadResponse fallback_candidate;
+    AudioRange fallback_request = request;
+    CandidateGuard fallback_guard{fallback_candidate, budget_};
+    bool widen_next = false;
     bool nominal_recovery_allowed = true;
     for (std::uint32_t attempt = 0; attempt < 3; ++attempt) {
         if (attempt != 0) {
+            // Already playing through an unanchorable stretch: do not spend rereads
+            // on every block of a long quiet tail; publish it unverified at once.
+            if (fallback_active_ && !fallback_candidate.pcm.empty())
+                break;
             if (queued.value == 0 || clock_.now_ms() >= recovery_deadline)
                 break;
             const auto status = budget_.consume_recovery(cancellation_);
@@ -100,7 +128,16 @@ PlaybackRead PlaybackSession::read(ReadBackend &backend, AudioRange payload, Sec
                 break;
             }
             ++result.additional_reads;
+            // Escalate only after a pure alignment failure; media/short/timeout
+            // retries keep the layout. A retained silent candidate must be
+            // confirmed with the identical layout.
+            if (widen_next && silent_candidate.pcm.empty() && layout < 2)
+                request = layout_request(++layout);
         }
+        widen_next = false;
+        const auto first =
+            static_cast<std::size_t>(payload.begin.value - request.begin.value) * bytes_per_sector;
+        const std::uint32_t window = layout == 0 ? 588 : 1176;
         const MonotonicDeadline deadline{
             std::min({budget_.deadline().milliseconds, operation_deadline,
                       attempt == 0 ? operation_deadline : recovery_deadline})};
@@ -115,6 +152,9 @@ PlaybackRead PlaybackSession::read(ReadBackend &backend, AudioRange payload, Sec
         result.response = reader_.read_once(backend, request, attempt, 0, command_deadline);
         auto &attempt_diag = diag.attempt[attempt];
         diag.attempts = attempt + 1;
+        attempt_diag.request_begin = request.begin.value;
+        attempt_diag.request_end = request.end.value;
+        attempt_diag.layout = layout;
         attempt_diag.error = static_cast<std::int32_t>(result.response.error);
         attempt_diag.pcm_bytes = static_cast<std::int64_t>(result.response.pcm.size());
         attempt_diag.silent_candidate = !silent_candidate.pcm.empty();
@@ -161,7 +201,7 @@ PlaybackRead PlaybackSession::read(ReadBackend &backend, AudioRange payload, Sec
             const AudioRange anchor_payload{{overlap.begin.value + 2}, {overlap.end.value - 2}};
             const auto aligned =
                 align_pcm(history_.pcm, old_range, result.response.pcm, request, anchor_payload,
-                          588, cancellation_, budget_.comparison_interval(), &clock_, deadline);
+                          window, cancellation_, budget_.comparison_interval(), &clock_, deadline);
             displacement = aligned.shift_frames + history_displacement_;
             seam_matches = aligned.acceptable && aligned.overlap_equal;
             attempt_diag.aligned = true;
@@ -206,6 +246,18 @@ PlaybackRead PlaybackSession::read(ReadBackend &backend, AudioRange payload, Sec
             }
             if (!seam_matches && !retain_silent_candidate)
                 nominal_recovery_allowed = false;
+            // Complete response, no read/compare error, simply no provable unique
+            // mapping (typical for fade-outs): keep the newest one as a fallback.
+            if (!seam_matches && !retain_silent_candidate &&
+                result.response.error == ReadError::None && !aligned.acceptable) {
+                widen_next = true;
+                destroy_pcm(fallback_candidate, budget_);
+                fallback_candidate = std::move(result.response);
+                fallback_request = request;
+                result.response = {};
+                result.response.error = ReadError::Protocol;
+                continue;
+            }
         }
         const auto mapped = static_cast<std::int64_t>(first) + displacement * 4LL;
         auto publish = static_cast<std::int64_t>(bytes.value);
@@ -262,6 +314,7 @@ PlaybackRead PlaybackSession::read(ReadBackend &backend, AudioRange payload, Sec
             history_ = std::move(saved);
             history_displacement_ = displacement;
             next_ = payload.end;
+            fallback_active_ = false;
             position_unverified_ = position_unverified_ || confirmed_nominal;
             result.position_unverified = position_unverified_;
             return result;
@@ -279,6 +332,70 @@ PlaybackRead PlaybackSession::read(ReadBackend &backend, AudioRange payload, Sec
             break;
         if (error == ReadError::None)
             result.response.error = ReadError::Protocol;
+    }
+    // Approved playback policy: an unanchorable seam (no unique mapping even after
+    // widened and previous-block rereads) keeps playing at the previous mapping,
+    // marked unverified, rather than pausing. Never used by extraction.
+    const auto exit_error = result.response.error;
+    const bool soft_exit = exit_error == ReadError::None || exit_error == ReadError::Protocol ||
+                           exit_error == ReadError::Medium || exit_error == ReadError::ShortRead ||
+                           exit_error == ReadError::Timeout || exit_error == ReadError::RecoveryLimit;
+    // Deadline means publication itself is already too late; it still pauses.
+    if (!fallback_candidate.pcm.empty() && soft_exit &&
+        budget_.status(cancellation_) == ReadError::None) {
+        const auto first = (payload.begin.value - fallback_request.begin.value) * bytes_per_sector;
+        const auto size = static_cast<std::int64_t>(fallback_candidate.pcm.size());
+        auto publish = static_cast<std::int64_t>(bytes.value);
+        const auto fits = [&](std::int64_t mapped, std::int64_t length) {
+            return mapped >= 0 && mapped + length <= size;
+        };
+        std::int32_t displacement = history_displacement_;
+        auto mapped = first + displacement * 4LL;
+        if (!fits(mapped, publish)) {
+            displacement = 0;
+            mapped = first;
+        }
+        if (mapped >= 0 && !fits(mapped, publish) && payload.end.value == audio_.end.value &&
+            size - mapped > 0 && publish - (size - mapped) <= PlaybackPolicy::maximum_tail_shortfall_frames * 4)
+            publish = size - mapped;
+        if (fits(mapped, publish)) {
+            const auto charge = fallback_candidate.memory_charge;
+            if (budget_.reserve(charge)) {
+                ReadResponse saved;
+                bool copied = true;
+                try {
+                    saved.pcm = fallback_candidate.pcm;
+                } catch (...) {
+                    std::vector<std::uint8_t>().swap(saved.pcm);
+                    budget_.release(charge);
+                    copied = false;
+                }
+                if (copied) {
+                    saved.memory_charge = charge;
+                    saved.observation = fallback_candidate.observation;
+                    destroy_pcm(result.response, budget_);
+                    result.response = std::move(fallback_candidate);
+                    fallback_candidate = {};
+                    auto &pcm = result.response.pcm;
+                    std::move(pcm.begin() + mapped,
+                              pcm.begin() + mapped + static_cast<std::ptrdiff_t>(publish), pcm.begin());
+                    pcm.resize(static_cast<std::size_t>(publish));
+                    result.response.error = ReadError::None;
+                    result.tail_shortfall_frames = static_cast<std::uint32_t>(
+                        (static_cast<std::int64_t>(bytes.value) - publish) / 4);
+                    destroy_pcm(history_, budget_);
+                    history_ = std::move(saved);
+                    history_displacement_ = displacement;
+                    next_ = payload.end;
+                    fallback_active_ = true;
+                    position_unverified_ = true;
+                    result.position_unverified = true;
+                    result.alignment_fallback = true;
+                    result.paused = false;
+                    return result;
+                }
+            }
+        }
     }
     result.paused = paused_ = true;
     return result;

@@ -713,13 +713,16 @@ Java_org_open2352_player_rip_secure_NativeBridge_readPlayback(
             static_cast<long long>(d.attempt[last].pcm_bytes), result.position_unverified ? 1 : 0);
     }
     // #endregion
-    if (result.paused || result.tail_shortfall_frames != 0) {
+    if (result.paused || result.tail_shortfall_frames != 0 || result.alignment_fallback ||
+        result.additional_reads != 0) {
       // Temporary diagnostics for intermittent end-of-track Protocol pauses.
       const auto &d = result.diagnostic;
       diag(ANDROID_LOG_WARN,
           "%s err=%d extra=%u short=%u audio=%lld..%lld payload=%lld..%lld "
           "request=%lld..%lld history=%lld..%lld hdisp=%lld attempts=%u",
-          result.paused ? "PAUSE" : "TAIL", static_cast<int>(result.response.error),
+          result.paused ? "PAUSE" : result.alignment_fallback ? "UNVERIFIED"
+              : result.tail_shortfall_frames != 0 ? "TAIL" : "RECOVERED",
+          static_cast<int>(result.response.error),
           result.additional_reads, result.tail_shortfall_frames,
           static_cast<long long>(d.audio_begin), static_cast<long long>(d.audio_end),
           static_cast<long long>(d.payload_begin), static_cast<long long>(d.payload_end),
@@ -730,11 +733,13 @@ Java_org_open2352_player_rip_secure_NativeBridge_readPlayback(
         const auto &a = d.attempt[i];
         diag(ANDROID_LOG_WARN,
             "  #%u err=%d bytes=%lld aligned=%d acceptable=%d ambiguous=%d single=%d "
-            "overlap_eq=%d diffs=%d silent=%d shift=%d disp=%lld mapped=%lld publish=%lld",
+            "overlap_eq=%d diffs=%d silent=%d shift=%d disp=%lld mapped=%lld publish=%lld "
+            "layout=%d req=%lld..%lld",
             i, a.error, static_cast<long long>(a.pcm_bytes), a.aligned, a.acceptable,
             a.ambiguous, a.single_sided, a.overlap_equal, a.differences,
             a.silent_candidate, a.shift_frames, static_cast<long long>(a.displacement),
-            static_cast<long long>(a.mapped), static_cast<long long>(a.publish));
+            static_cast<long long>(a.mapped), static_cast<long long>(a.publish), a.layout,
+            static_cast<long long>(a.request_begin), static_cast<long long>(a.request_end));
       }
     }
     if (env->ExceptionCheck())

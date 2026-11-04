@@ -1012,7 +1012,12 @@ open class CdPlayer(l: Listener?) {
             if (now - lastProgressMs < PROGRESS_INTERVAL_MS) return
             val t = toc ?: return
             if (state != STATE_PLAYING) return
-            val lba = baseLba + (playedBytes / SECTOR_SIZE).toInt()
+            // The range end is exclusive: a fully played range must not be attributed to
+            // the following track, or repeat/shuffle lose their range before handleRangeEnd.
+            val rangeEnd = rangeEndLocked(t)
+            val lba = (baseLba + (playedBytes / SECTOR_SIZE).toInt()).let {
+                if (rangeEnd > baseLba && it >= rangeEnd) rangeEnd - 1 else it
+            }
             val idx = trackIndexAt(t, lba)
             if (idx < 0) return
             val tr = t.getTrack(idx)
