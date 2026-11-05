@@ -1,4 +1,4 @@
-package org.open2352.player.ui.appearance
+﻿package org.open2352.player.ui.appearance
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -149,7 +149,7 @@ class ScreenAppearance(
 
     fun applyNowPlayingTypography() {
         Fonts.applyMixed(nowTitle, 500, false)
-        Fonts.applyMixed(nowBy, 500, false)
+        Fonts.applyMixed(nowBy, ARTIST_WEIGHT, false)
     }
 
     /** False defers drawing until the requested cover-size layout has completed. */
@@ -185,6 +185,9 @@ class ScreenAppearance(
     }
 
     companion object {
+        /** Artist line: Regular for both Roboto (Latin) and Source Han (CJK). */
+        const val ARTIST_WEIGHT = 400
+
         fun applySystemBars(context: Context, light: Boolean, window: Window) {
             val bg = ThemeUtils.themeColor(context, R.attr.cBg)
             window.statusBarColor = bg

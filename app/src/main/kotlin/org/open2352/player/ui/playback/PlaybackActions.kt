@@ -241,12 +241,11 @@ class PlaybackActions(
     /** A rejected release deliberately leaves tracking unchanged, as the original listener did. */
     fun seek(ratio: Float, down: Boolean, up: Boolean) {
         if (rip.ripMode || !album.discPresent || busy()) return
+        // No current track = no timeline. Never seek into void time.
+        val track = currentTrack() ?: return
         if (down) tracking = true
-        val track = currentTrack()
-        if (track != null) {
-            positionSec = Math.round(ratio * track.durationSeconds())
-            screen.showElapsed(positionSec)
-        }
+        positionSec = Math.round(ratio * track.durationSeconds())
+        screen.showElapsed(positionSec)
         if (up) {
             tracking = false
             if (playback.readPlayback() != null) playback.seekTo(positionSec)

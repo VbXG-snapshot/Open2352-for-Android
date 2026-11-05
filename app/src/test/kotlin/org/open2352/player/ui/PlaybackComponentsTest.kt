@@ -25,6 +25,68 @@ class PlaybackComponentsTest : MainActivityFixture() {
         MainActivity::class.java.getDeclaredField("screen").apply { isAccessible = true }
             .get(activity) as PlaybackScreen
 
+    /** A real touch on the bar: not consumed, fill unchanged, nothing sent to the engine. */
+    private fun assertSeekBarRejectsDrag() {
+        val bar = activity.findViewById<BarView>(R.id.seek_bar)
+        bar.layout(0, 0, 400, 28)
+        val before = commands.size
+        val down = android.view.MotionEvent.obtain(0, 0, android.view.MotionEvent.ACTION_DOWN, 200f, 14f, 0)
+        val move = android.view.MotionEvent.obtain(0, 10, android.view.MotionEvent.ACTION_MOVE, 300f, 14f, 0)
+        val up = android.view.MotionEvent.obtain(0, 20, android.view.MotionEvent.ACTION_UP, 300f, 14f, 0)
+        assertFalse("bar must not take the drag", bar.dispatchTouchEvent(down))
+        bar.dispatchTouchEvent(move); bar.dispatchTouchEvent(up)
+        assertEquals(0f, bar.getFraction())
+        assertEquals(before, commands.size)
+        listOf(down, move, up).forEach { it.recycle() }
+    }
+
+    @Test fun noCurrentTrackBarIsInertAndShowsPlaceholderTime() {
+        toc = twoTrackDisc()
+        currentTrackIndex = -1
+        launch(true)
+        bind()
+        state = CdPlayer.STATE_READY
+        service.onState(state)
+        assertEquals("00:00", text(R.id.elapsed))
+        assertEquals("00:00", text(R.id.duration))
+        assertSeekBarRejectsDrag()
+        // Once a track is current the bar works again.
+        currentTrackIndex = 1
+        state = CdPlayer.STATE_PLAYING
+        service.onState(state)
+        val bar = activity.findViewById<BarView>(R.id.seek_bar)
+        val down = android.view.MotionEvent.obtain(0, 0, android.view.MotionEvent.ACTION_DOWN, 200f, 14f, 0)
+        assertTrue(bar.dispatchTouchEvent(down))
+        down.recycle()
+    }
+
+    /** The artist line is Regular (400) everywhere: same weight for Latin and CJK, on every path. */
+    @Test fun artistLineIsRegularWeightOnEveryPath() {
+        launch(true)
+        bind()
+        val by = activity.findViewById<android.widget.TextView>(R.id.now_by)
+        val title = activity.findViewById<android.widget.TextView>(R.id.now_title)
+        fun regular(where: String) {
+            assertFalse("artist bold ($where)", by.typeface?.isBold == true)
+            if (!Fonts.available()) return
+            assertSame("Latin is Roboto 400 ($where)", Fonts.sans(400), by.typeface)
+            val text = by.text as android.text.Spanned
+            val spans = text.getSpans(0, text.length, android.text.style.MetricAffectingSpan::class.java)
+            assertTrue("CJK run styled ($where)", spans.isNotEmpty())
+            for (span in spans) {
+                val paint = android.text.TextPaint(); span.updateMeasureState(paint)
+                assertSame("CJK is Source Han 400 ($where)", Fonts.cjk(400), paint.typeface)
+            }
+        }
+        screen().paintNowPlaying(0, { true }, { "Aimer 中文" })
+        regular("track")
+        screen().blockedStatus("Extraction blocked 中文")
+        regular("blocked")
+        screen().blockedStatus(null)
+        regular("unblocked")
+        assertFalse(title.typeface?.isBold == true)
+    }
+
     @Test fun playbackPositionWarningPersistsThroughArtistUpdatesWithoutBecomingError() {
         launch(true)
         bind()
@@ -194,8 +256,10 @@ class PlaybackComponentsTest : MainActivityFixture() {
             currentTrackIndex = invalidIndex
             actions().onProgress(0, 11, 95)
             assertEquals("1:35", text(R.id.duration))
+            // No current track: there is no time to seek into.
+            val before = commands.size
             actions().seek(0.8f, true, true)
-            assertEquals("seek:11", commands.last())
+            assertEquals(before, commands.size)
             assertEquals("0:11", text(R.id.elapsed))
         }
         actions().onProgress(0, 12, 0)
@@ -422,10 +486,18 @@ class PlaybackComponentsTest : MainActivityFixture() {
         screen().applyState(ready)
         assertEquals(activity.getString(R.string.disc_ready_title), text(R.id.now_title))
         assertTrue(activity.findViewById<View>(R.id.btn_next).isEnabled)
+        // Disc ready, nothing queued: placeholder time, bar not draggable.
+        assertEquals("00:00", text(R.id.elapsed))
+        assertEquals("00:00", text(R.id.duration))
+        assertSeekBarRejectsDrag()
         screen().applyState(ready.copy(discPresent = false, hasDevice = true, albumName = ""))
         assertEquals(activity.getString(R.string.tray_empty_title), text(R.id.now_title))
-        assertEquals("—", text(R.id.elapsed))
-        assertEquals("—", text(R.id.duration))
+        assertEquals("00:00", text(R.id.elapsed))
+        assertEquals("00:00", text(R.id.duration))
+        assertSeekBarRejectsDrag()
+        screen().applyState(ready.copy(discPresent = false, hasDevice = false, albumName = ""))
+        assertEquals("00:00", text(R.id.elapsed))
+        assertSeekBarRejectsDrag()
         assertFalse(activity.findViewById<View>(R.id.btn_next).isEnabled)
         assertEquals(activity.getString(R.string.desc_read), activity.findViewById<View>(R.id.btn_tray).contentDescription)
     }

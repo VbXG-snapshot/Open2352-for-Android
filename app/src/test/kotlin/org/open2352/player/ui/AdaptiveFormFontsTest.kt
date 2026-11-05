@@ -1,4 +1,4 @@
-package org.open2352.player.ui
+﻿package org.open2352.player.ui
 
 import android.app.Activity
 import android.graphics.Typeface
@@ -149,10 +149,10 @@ class AdaptiveFormFontsTest {
     @Test @Config(sdk = [24, 26, 28]) fun blockedStatusRestylesChineseAndRestoresArtist() {
         screen.paintNowPlaying(0, { true }, { "Artist 艺术家" })
         screen.blockedStatus("Drive 忙碌")
-        assertTypography(activity.findViewById(R.id.now_by), 500)
+        assertTypography(activity.findViewById(R.id.now_by), 400)
         screen.blockedStatus(null)
         assertEquals("Artist 艺术家", activity.findViewById<TextView>(R.id.now_by).text.toString())
-        assertTypography(activity.findViewById(R.id.now_by), 500)
+        assertTypography(activity.findViewById(R.id.now_by), 400)
     }
 
     @Test fun aboutPagesBindAllTextAndPreserveSourceLinks() {

@@ -1,4 +1,4 @@
-package org.open2352.player.ui.playback
+﻿package org.open2352.player.ui.playback
 
 import android.content.Context
 import android.graphics.Bitmap
@@ -151,7 +151,9 @@ class PlaybackScreen(
         pickAll.isEnabled = false
         pickAll.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_NO_HIDE_DESCENDANTS
         syncPickAll(0)
-        seekBar.setInteractive(true)
+        org.open2352.player.ui.InkAlign.install(trayIcon)
+        seekBar.setInteractive(false) // enabled by applyState() only while a track is current
+        showPlaceholderTime()
         seekBar.setOnSeekListener { ratio, down, up -> actions.seek(ratio, down, up) }
     }
 
@@ -164,6 +166,7 @@ class PlaybackScreen(
         appearance.renderCover(display.ejecting, reading)
         val showEject = display.discPresent && !reading
         trayIcon.setImageResource(if (showEject) R.drawable.ic_tray_eject else R.drawable.ic_tray_read)
+        org.open2352.player.ui.InkAlign.alignEnd(trayIcon)
         trayIcon.setColorFilter(if (reading || display.ejecting) context.resources.getColor(R.color.c_amber)
             else ThemeUtils.themeColor(context, R.attr.cFg))
         btnTray.isEnabled = !display.ripDriveOccupied && (!display.busy || !(reading || display.ejecting))
@@ -198,14 +201,16 @@ class PlaybackScreen(
             renderBy(context.getString(R.string.disc_ready_by))
             appearance.applyNowPlayingTypography()
         }
+        // Only a real current track has a timeline to drag; otherwise show placeholder time.
+        val hasTrack = display.discPresent && !display.ripMode &&
+            display.currentTrackIndex >= 0 && display.currentTrackIndex < rows.size
+        seekBar.setInteractive(hasTrack)
+        if (!hasTrack && !display.ripMode) showPlaceholderTime()
         if (!display.discPresent) {
             blockedStatus(null)
             nowTitle.setText(if (!display.hasDevice) R.string.no_device_title else R.string.tray_empty_title)
             renderBy(context.getString(if (!display.hasDevice) R.string.no_device_by else R.string.tray_empty_by))
             appearance.applyNowPlayingTypography()
-            elapsed.setText("—" as CharSequence)
-            duration.setText("—" as CharSequence)
-            seekBar.setFraction(0f)
             paintWordmark(display.albumName)
             tocMeta.setText(R.string.toc_none)
             tocEmpty.setText(if (!display.hasDevice) R.string.toc_empty_no_device else R.string.toc_empty_no_disc)
@@ -217,6 +222,12 @@ class PlaybackScreen(
         seekBar.setFraction(fraction)
         elapsed.text = TrackAdapter.formatSeconds(elapsedSeconds)
         duration.text = TrackAdapter.formatSeconds(totalSeconds)
+    }
+
+    private fun showPlaceholderTime() {
+        elapsed.text = PLACEHOLDER_TIME
+        duration.text = PLACEHOLDER_TIME
+        seekBar.setFraction(0f)
     }
 
     fun showElapsed(seconds: Int) {
@@ -472,12 +483,18 @@ class PlaybackScreen(
     fun playbackPositionStatus(unverified: Boolean) {
         positionUnverified = unverified
         renderBy(ordinaryBy)
+        appearance.applyNowPlayingTypography()
     }
 
     fun blockedStatus(message: String?) {
         blockedMessage = message
         renderBy(ordinaryBy)
-        Fonts.applyMixed(nowBy, 500, false)
+        appearance.applyNowPlayingTypography()
+    }
+
+    private companion object {
+        /** Shown whenever no track is current: any screen, any disc/device state. */
+        const val PLACEHOLDER_TIME = "00:00"
     }
 
     fun toast(message: String?) {

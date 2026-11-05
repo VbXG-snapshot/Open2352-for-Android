@@ -18,7 +18,19 @@ package org.open2352.player.ui.layout
  * preview; WIDE keeps only the dual-pane player and can shrink its cover vertically.
  */
 object AdaptiveLayoutPolicy {
-    enum class Mode { COMPACT, BOOK, WIDE }
+    /**
+     * LANDSCAPE is the bar-phone landscape layout: too short for the fold dual-pane designs,
+     * so the screen splits into two equal halves — album title + cover on one, everything
+     * else (now playing, seek, transport, TOC) on the other.
+     */
+    enum class Mode { COMPACT, BOOK, WIDE, LANDSCAPE }
+
+    /**
+     * Which half holds title + cover in LANDSCAPE. It follows the device's physical top
+     * (where the front camera / cutout is): rotated left (ROTATION_90) -> LEFT, rotated
+     * right (ROTATION_270) -> RIGHT. Supplied by the caller; this policy never reads sensors.
+     */
+    enum class CoverSide { LEFT, RIGHT }
 
     data class PaneBounds(val left: Float, val top: Float, val right: Float, val bottom: Float) {
         val width: Float get() = right - left
@@ -29,7 +41,11 @@ object AdaptiveLayoutPolicy {
         val mode: Mode,
         val player: PaneBounds,
         val tracks: PaneBounds? = null,
-        val residentEditor: PaneBounds? = null
+        val residentEditor: PaneBounds? = null,
+        /** LANDSCAPE only: title + cover half. [player] is then the other half (incl. TOC).
+         * The policy offers equal halves; the renderer narrows the cover half to the square
+         * cover plus side insets and gives the rest to [player] (see renderedPaneLayout). */
+        val cover: PaneBounds? = null
     )
 
     // TOC: 56 inset + 40 index + 4 gap + 16 selection reveal + 180 readable title
@@ -58,6 +74,12 @@ object AdaptiveLayoutPolicy {
     private const val WIDE_PLAYER_CHROME = 280f
     private const val MIN_WIDE_COVER = 160f
 
+    // Bar-phone landscape halves. Each half needs the same 320dp readable minimum as the TOC.
+    // Height: other half stacks now 55 + seek 36 + times 14 + transport 64 + TOC header 34
+    // + 8 top = 211dp, plus at least one 45dp track row = 256dp.
+    private const val MIN_LANDSCAPE_HALF = 320f
+    private const val MIN_LANDSCAPE_HEIGHT = 256f
+
     /**
      * [Layout.player] spans the whole content in COMPACT; tracks/editor are absent.
      * In dual-pane modes tracks are left, player right, both full height, sharing one edge.
@@ -66,7 +88,12 @@ object AdaptiveLayoutPolicy {
      * Zero-sized windows fall back to COMPACT; negative/non-finite sizes and invalid scales
      * are programmer errors. Smaller fonts never reduce touch targets or content minima.
      */
-    fun calculate(contentWidthDp: Float, contentHeightDp: Float, fontScale: Float): Layout {
+    fun calculate(
+        contentWidthDp: Float,
+        contentHeightDp: Float,
+        fontScale: Float,
+        coverSide: CoverSide = CoverSide.LEFT
+    ): Layout {
         require(contentWidthDp.isFinite() && contentWidthDp >= 0f)
         require(contentHeightDp.isFinite() && contentHeightDp >= 0f)
         require(fontScale.isFinite() && fontScale > 0f)
@@ -80,7 +107,7 @@ object AdaptiveLayoutPolicy {
         // across its stacked title/artist/elapsed blocks and resident card approach.
         val minWideHeight = WIDE_PLAYER_CHROME + MIN_WIDE_COVER + 96f * extraScale
         if (contentWidthDp < minTracks + minPlayer || contentHeightDp < minWideHeight) {
-            return Layout(Mode.COMPACT, PaneBounds(0f, 0f, contentWidthDp, contentHeightDp))
+            return landscapeOrCompact(contentWidthDp, contentHeightDp, extraScale, coverSide)
         }
 
         val split = (contentWidthDp * PREFERRED_TRACKS_FRACTION)
@@ -98,5 +125,18 @@ object AdaptiveLayoutPolicy {
         } else {
             Layout(Mode.WIDE, player, tracks)
         }
+    }
+
+    private fun landscapeOrCompact(width: Float, height: Float, extraScale: Float, side: CoverSide): Layout {
+        val minHalf = MIN_LANDSCAPE_HALF + 160f * extraScale
+        val minHeight = MIN_LANDSCAPE_HEIGHT + 96f * extraScale
+        if (width <= height || width < 2f * minHalf || height < minHeight) {
+            return Layout(Mode.COMPACT, PaneBounds(0f, 0f, width, height))
+        }
+        val split = width / 2f
+        val left = PaneBounds(0f, 0f, split, height)
+        val right = PaneBounds(split, 0f, width, height)
+        return if (side == CoverSide.LEFT) Layout(Mode.LANDSCAPE, player = right, cover = left)
+        else Layout(Mode.LANDSCAPE, player = left, cover = right)
     }
 }

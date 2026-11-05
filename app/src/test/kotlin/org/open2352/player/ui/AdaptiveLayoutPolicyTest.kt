@@ -3,6 +3,7 @@ package org.open2352.player.ui
 import org.junit.Assert.*
 import org.junit.Test
 import org.open2352.player.ui.layout.AdaptiveLayoutPolicy
+import org.open2352.player.ui.layout.AdaptiveLayoutPolicy.CoverSide
 import org.open2352.player.ui.layout.AdaptiveLayoutPolicy.Mode
 import org.open2352.player.ui.layout.AdaptiveLayoutPolicy.PaneBounds
 
@@ -47,6 +48,7 @@ class AdaptiveLayoutPolicyTest {
     @Test fun aspectRatioAloneCannotEnableTwoPanes() {
         assertEquals(Mode.WIDE, AdaptiveLayoutPolicy.calculate(990f, 640f, 1f).mode)
         assertEquals(Mode.COMPACT, AdaptiveLayoutPolicy.calculate(495f, 320f, 1f).mode)
+        assertNotEquals(Mode.WIDE, AdaptiveLayoutPolicy.calculate(990f, 320f, 1f).mode)
     }
 
     @Test fun paneWidthBoundaryClampsPreferredSplitToContentMinimums() {
@@ -60,8 +62,31 @@ class AdaptiveLayoutPolicyTest {
     }
 
     @Test fun wideHeightBoundaryReservesControlsAndUsefulCover() {
-        assertEquals(Mode.COMPACT, AdaptiveLayoutPolicy.calculate(990f, 439.99f, 1f).mode)
+        assertEquals(Mode.LANDSCAPE, AdaptiveLayoutPolicy.calculate(990f, 439.99f, 1f).mode)
         assertEquals(Mode.WIDE, AdaptiveLayoutPolicy.calculate(990f, 440f, 1f).mode)
+    }
+
+    @Test fun phoneLandscapeSplitsHalvesWithCoverOnDeviceTopSide() {
+        // RMX3888 landscape: 2780x1264 px @3.5, minus 40dp cutout, 44dp nav, 40dp status.
+        val left = AdaptiveLayoutPolicy.calculate(710f, 321f, 1f, CoverSide.LEFT)
+        assertEquals(Mode.LANDSCAPE, left.mode)
+        assertEquals(PaneBounds(0f, 0f, 355f, 321f), left.cover)
+        assertEquals(PaneBounds(355f, 0f, 710f, 321f), left.player)
+        assertNull(left.tracks)
+        assertNull(left.residentEditor)
+        val right = AdaptiveLayoutPolicy.calculate(710f, 321f, 1f, CoverSide.RIGHT)
+        assertEquals(PaneBounds(355f, 0f, 710f, 321f), right.cover)
+        assertEquals(PaneBounds(0f, 0f, 355f, 321f), right.player)
+    }
+
+    @Test fun landscapeNeedsUsableHalvesOtherwiseCompact() {
+        assertEquals(Mode.COMPACT, AdaptiveLayoutPolicy.calculate(639f, 321f, 1f).mode)
+        assertEquals(Mode.LANDSCAPE, AdaptiveLayoutPolicy.calculate(640f, 321f, 1f).mode)
+        assertEquals(Mode.COMPACT, AdaptiveLayoutPolicy.calculate(710f, 255f, 1f).mode)
+        assertEquals(Mode.LANDSCAPE, AdaptiveLayoutPolicy.calculate(710f, 256f, 1f).mode)
+        // Portrait never becomes LANDSCAPE, and side has no effect outside LANDSCAPE.
+        assertEquals(Mode.COMPACT, AdaptiveLayoutPolicy.calculate(412f, 855f, 1f, CoverSide.RIGHT).mode)
+        assertNull(AdaptiveLayoutPolicy.calculate(990f, 640f, 1f, CoverSide.RIGHT).cover)
     }
 
     @Test fun bookHeightBoundaryIncludesEditorNotJustPlayer() {
@@ -77,7 +102,7 @@ class AdaptiveLayoutPolicyTest {
     @Test fun largeFontsCanSelectWideOrCompactInsteadOfClipping() {
         assertEquals(Mode.WIDE, AdaptiveLayoutPolicy.calculate(873f, 903f, 1.5f).mode)
         assertEquals(Mode.COMPACT, AdaptiveLayoutPolicy.calculate(873f, 903f, 2f).mode)
-        assertEquals(Mode.COMPACT, AdaptiveLayoutPolicy.calculate(990f, 500f, 2f).mode)
+        assertEquals(Mode.LANDSCAPE, AdaptiveLayoutPolicy.calculate(990f, 500f, 2f).mode)
         assertEquals(Mode.BOOK, AdaptiveLayoutPolicy.calculate(1400f, 1800f, 2f).mode)
     }
 
@@ -86,7 +111,7 @@ class AdaptiveLayoutPolicyTest {
         val layout = AdaptiveLayoutPolicy.calculate(850f, 1100f, 1.5f)
         assertEquals(410f, layout.tracks!!.width, 0f)
         assertEquals(440f, layout.player.width, 0f)
-        assertEquals(Mode.COMPACT, AdaptiveLayoutPolicy.calculate(990f, 487.99f, 1.5f).mode)
+        assertEquals(Mode.LANDSCAPE, AdaptiveLayoutPolicy.calculate(990f, 487.99f, 1.5f).mode)
         assertEquals(Mode.WIDE, AdaptiveLayoutPolicy.calculate(990f, 488f, 1.5f).mode)
     }
 
@@ -115,7 +140,7 @@ class AdaptiveLayoutPolicyTest {
             for (height in listOf(0f, 440f, 640f, 903f, 1800f)) {
                 for (font in listOf(0.85f, 1f, 1.5f, 2f)) {
                     val layout = AdaptiveLayoutPolicy.calculate(width, height, font)
-                    for (pane in listOfNotNull(layout.player, layout.tracks, layout.residentEditor)) {
+                    for (pane in listOfNotNull(layout.player, layout.tracks, layout.residentEditor, layout.cover)) {
                         assertTrue(pane.left >= 0f && pane.top >= 0f)
                         assertTrue(pane.right <= width && pane.bottom <= height)
                         assertTrue(pane.width >= 0f && pane.height >= 0f)

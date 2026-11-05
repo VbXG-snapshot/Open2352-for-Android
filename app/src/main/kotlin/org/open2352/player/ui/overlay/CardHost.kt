@@ -333,7 +333,9 @@ class CardHost(private val root: FrameLayout, private val fallbackAnchor: View) 
     private fun bounds(anchor: View): Rect {
         val result = Rect(0, 0, root.width, root.height)
         val layout = adaptive?.renderedPaneLayout ?: return result
-        if (layout.mode == AdaptiveLayoutPolicy.Mode.COMPACT) return result
+        // Bar-phone landscape halves are too narrow for cards; keep them full-screen like COMPACT.
+        if (layout.mode == AdaptiveLayoutPolicy.Mode.COMPACT ||
+            layout.mode == AdaptiveLayoutPolicy.Mode.LANDSCAPE) return result
         val rootLoc = IntArray(2); val anchorLoc = IntArray(2); val bodyLoc = IntArray(2)
         root.getLocationOnScreen(rootLoc); anchor.getLocationOnScreen(anchorLoc)
         adaptive.getLocationOnScreen(bodyLoc)

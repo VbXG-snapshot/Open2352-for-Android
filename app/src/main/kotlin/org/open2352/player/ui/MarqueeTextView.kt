@@ -187,6 +187,17 @@ open class MarqueeTextView : TextView {
         fadePaint.xfermode = null
     }
 
+    /**
+     * The marquee owns horizontal scroll. TextView's pre-draw bringTextIntoView() calls
+     * scrollTo(0, 0) whenever it rebuilds its layout (any re-measure at another width, e.g.
+     * once per elapsed-time tick in landscape), which snapped a scrolling title back to the
+     * start for one frame. Keep the marquee's own offset instead.
+     */
+    override fun scrollTo(x: Int, y: Int) {
+        val owned = if (mMaxOffset > 0f) Math.round(mOffset) else x
+        super.scrollTo(owned, y)
+    }
+
     override fun onTextChanged(text: CharSequence?, start: Int, before: Int, after: Int) {
         super.onTextChanged(text, start, before, after)
         resetScroll()
