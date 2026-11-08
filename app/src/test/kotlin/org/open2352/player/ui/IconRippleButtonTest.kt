@@ -17,6 +17,29 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [23, 28, 37])
 class IconRippleButtonTest {
+    @Config(sdk = [23, 28])
+    @org.robolectric.annotation.GraphicsMode(org.robolectric.annotation.GraphicsMode.Mode.LEGACY)
+    @Test fun loopIconIsLargerAndStartsMutedWithoutChangingTouchTarget() {
+        for (theme in listOf(R.style.Theme_Open2352, R.style.Theme_Open2352_Light)) {
+            val context = android.view.ContextThemeWrapper(RuntimeEnvironment.getApplication(), theme)
+            val main = LayoutInflater.from(context).inflate(R.layout.activity_main, null) as ViewGroup
+            val button = main.findViewById<ViewGroup>(R.id.btn_loop)
+            val icon = main.findViewById<ImageView>(R.id.loop_icon)
+            assertEquals(ThemeUtils.dp(context, 19f), icon.layoutParams.width)
+            assertEquals(ThemeUtils.dp(context, 19f), icon.layoutParams.height)
+            assertEquals(ThemeUtils.dp(context, 44f), button.layoutParams.width)
+            assertEquals(ThemeUtils.dp(context, 48f), button.layoutParams.height)
+            assertEquals(ThemeUtils.themeColor(context, R.attr.cFg), icon.imageTintList!!.defaultColor)
+            assertEquals(0.38f, icon.alpha, 0.001f)
+            assertEquals(R.drawable.ic_loop_all, org.robolectric.Shadows.shadowOf(icon.drawable).createdFromResId)
+            for (id in listOf(R.id.btn_rip, R.id.btn_edit_album)) {
+                val other = main.findViewById<ViewGroup>(id).getChildAt(0)
+                assertEquals(ThemeUtils.dp(context, 18f), other.layoutParams.width)
+                assertEquals(ThemeUtils.dp(context, 18f), other.layoutParams.height)
+            }
+        }
+    }
+
     @Test fun lightThemeUsesDarkVisibleRippleInk() {
         val context = android.view.ContextThemeWrapper(RuntimeEnvironment.getApplication(), R.style.Theme_Open2352_Light)
         val ink = ThemeUtils.themeColor(context, android.R.attr.colorControlHighlight)

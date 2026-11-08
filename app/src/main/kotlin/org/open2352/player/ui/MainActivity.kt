@@ -211,6 +211,7 @@ open class MainActivity : Activity() {
         screen.appearance.paintPlayIconColor()
         screen.appearance.applyLightShadows()
         screen.syncAccentColors()
+        screen.appearance.placeholders.restore(savedInstanceState?.getString("placeholder_design"))
         screen.resetMetaViews()
         albumSession.observeMetadata(::metadataChanged)
         if (playback.bound) {
@@ -479,6 +480,7 @@ open class MainActivity : Activity() {
     }
 
     override fun onSaveInstanceState(outState: Bundle) {
+        outState.putString("placeholder_design", screen.appearance.placeholders.current)
         about.saveState()?.let { outState.putBundle("settings_state", it) }
         super.onSaveInstanceState(outState)
     }

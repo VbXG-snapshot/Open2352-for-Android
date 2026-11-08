@@ -2,7 +2,6 @@
 
 import android.content.Context
 import android.graphics.Bitmap
-import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.os.Build
 import android.text.SpannableString
@@ -35,7 +34,7 @@ class ScreenAppearance(
     private val cover: ImageView,
     private val play: PlayPauseButton
 ) {
-    private var placeholder: Bitmap? = null
+    val placeholders = PlaceholderCovers()
     var colors = defaultColors()
         private set
 
@@ -122,16 +121,10 @@ class ScreenAppearance(
         return text
     }
 
-    fun placeholderCover(): Int = if (light) R.drawable.cover_placeholder else R.drawable.cover_placeholder_dark
-
-    fun placeholderBitmap(): Bitmap? {
-        if (placeholder == null) placeholder = BitmapFactory.decodeResource(context.resources, placeholderCover())
-        return placeholder
-    }
-
     fun showPlaceholder(): AccentColors {
-        cover.setImageResource(placeholderCover())
-        return applyCoverColor(placeholderBitmap())
+        val design = placeholders.next()
+        cover.setImageResource(placeholders.resource(design, light))
+        return applyCoverColor(null)
     }
 
     fun applyCoverColor(bitmap: Bitmap?): AccentColors {

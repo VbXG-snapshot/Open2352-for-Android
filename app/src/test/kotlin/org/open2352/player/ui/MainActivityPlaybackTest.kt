@@ -62,7 +62,7 @@ class MainActivityPlaybackTest : MainActivityFixture() {
         launch(true)
         bind()
         repeat(4) { click(R.id.btn_loop) }
-        assertEquals(listOf(CdPlayer.MODE_REPEAT_ONE, CdPlayer.MODE_REPEAT_ALL,
+        assertEquals(listOf(CdPlayer.MODE_REPEAT_ALL, CdPlayer.MODE_REPEAT_ONE,
             CdPlayer.MODE_SHUFFLE, CdPlayer.MODE_SEQUENCE), modes.takeLast(4))
         assertEquals(CdPlayer.MODE_SEQUENCE, activity.getSharedPreferences("open2352", 0).getInt("play_mode", -1))
         val count = modes.size

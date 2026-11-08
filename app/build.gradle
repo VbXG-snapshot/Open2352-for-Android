@@ -95,6 +95,7 @@ configurations {
             includeTestsMatching '*MainActivitySettingsTest.stage3*'
             includeTestsMatching '*DriveSpeedTest*'
             includeTestsMatching '*TargetUpgradeTest*'
+            includeTestsMatching '*PlaceholderCoversResourceTest*'
             includeTestsMatching '*CdPlayerTest.releaseDoesNotCloseDriveUntilBlockedReaderTerminates*'
             includeTestsMatching '*CdPlayerTest.playbackHandoffWaitsForBlockedReaderToFinish*'
             includeTestsMatching '*ServiceLeaseReadTest.borrowedBindingRejectsEveryPlaybackMutation*'

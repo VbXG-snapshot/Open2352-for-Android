@@ -45,23 +45,24 @@
 
             <org.open2352.player.ui.IconRippleButton
                 android:id="@+id/btn_settings"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
+                android:layout_marginEnd="8dp"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/desc_settings">
 
                 <ImageView android:importantForAccessibility="no"
                     android:layout_width="18dp"
                     android:layout_height="18dp"
-                    android:layout_gravity="end|center_vertical"
+                    android:layout_gravity="center"
                     android:src="@drawable/ic_settings"
                     android:tint="?attr/cFg" />
             </org.open2352.player.ui.IconRippleButton>
 
             <org.open2352.player.ui.IconRippleButton
                 android:id="@+id/btn_tray"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
+                android:layout_width="32dp"
+                android:layout_height="32dp"
                 android:background="?android:attr/selectableItemBackgroundBorderless"
                 android:contentDescription="@string/desc_eject">
 
@@ -69,7 +70,7 @@
                     android:id="@+id/tray_icon"
                     android:layout_width="22dp"
                     android:layout_height="22dp"
-                    android:layout_gravity="end|center_vertical"
+                    android:layout_gravity="center"
                     android:src="@drawable/ic_tray_eject" />
             </org.open2352.player.ui.IconRippleButton>
         </LinearLayout>
@@ -277,10 +278,11 @@
 
                     <ImageView android:importantForAccessibility="no"
                         android:id="@+id/loop_icon"
-                        android:layout_width="18dp"
-                        android:layout_height="18dp"
+                        android:layout_width="19dp"
+                        android:layout_height="19dp"
                         android:layout_gravity="start|center_vertical"
-                        android:src="@drawable/ic_loop_order"
+                        android:src="@drawable/ic_loop_all"
+                        android:alpha="0.38"
                         android:tint="?attr/cFg" />
                 </org.open2352.player.ui.IconRippleButton>
             </LinearLayout>

@@ -265,9 +265,9 @@ class PlaybackActions(
             return
         }
         playMode = when (playMode) {
-            CdPlayer.MODE_SEQUENCE -> CdPlayer.MODE_REPEAT_ONE
-            CdPlayer.MODE_REPEAT_ONE -> CdPlayer.MODE_REPEAT_ALL
-            CdPlayer.MODE_REPEAT_ALL -> CdPlayer.MODE_SHUFFLE
+            CdPlayer.MODE_SEQUENCE -> CdPlayer.MODE_REPEAT_ALL
+            CdPlayer.MODE_REPEAT_ALL -> CdPlayer.MODE_REPEAT_ONE
+            CdPlayer.MODE_REPEAT_ONE -> CdPlayer.MODE_SHUFFLE
             else -> CdPlayer.MODE_SEQUENCE
         }
         prefs.edit().putInt("play_mode", playMode).apply()

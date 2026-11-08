@@ -264,6 +264,9 @@ class CardHost(private val root: FrameLayout, private val fallbackAnchor: View) 
                     return true
                 }
             })
+            // Registering a pre-draw listener does not schedule traversal. Placement may
+            // already be unchanged, leaving an invisible surface waiting indefinitely.
+            root.invalidate()
         }
     }
 

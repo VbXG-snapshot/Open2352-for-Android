@@ -17,6 +17,38 @@ import org.robolectric.annotation.*
     MainActivityFixture.Devices::class, MainActivityFixture.Ripper::class])
 @LooperMode(LooperMode.Mode.PAUSED)
 class PlaybackComponentsTest : MainActivityFixture() {
+    @GraphicsMode(GraphicsMode.Mode.LEGACY)
+    @Test fun loopModesUseMutedRepeatForOrderAndRestoreNormalTint() {
+        launch(false)
+        val icon = activity.findViewById<android.widget.ImageView>(R.id.loop_icon)
+        for (mode in listOf(CdPlayer.MODE_SEQUENCE, CdPlayer.MODE_REPEAT_ALL,
+            CdPlayer.MODE_REPEAT_ONE, CdPlayer.MODE_SHUFFLE, CdPlayer.MODE_SEQUENCE)) {
+            screen().paintLoopIcon(mode)
+            val muted = mode == CdPlayer.MODE_SEQUENCE
+            assertEquals(ThemeUtils.themeColor(activity, R.attr.cFg), icon.imageTintList!!.defaultColor)
+            assertEquals(if (muted) 0.38f else 1f, icon.alpha, 0.001f)
+            val drawable = when (mode) {
+                CdPlayer.MODE_REPEAT_ONE -> R.drawable.ic_loop_one
+                CdPlayer.MODE_SHUFFLE -> R.drawable.ic_loop_shuffle
+                else -> R.drawable.ic_loop_all
+            }
+            assertEquals(drawable, org.robolectric.Shadows.shadowOf(icon.drawable).createdFromResId)
+            assertEquals(ThemeUtils.dp(activity, 19f), icon.layoutParams.width)
+            assertEquals(ThemeUtils.dp(activity, 19f), icon.layoutParams.height)
+        }
+    }
+
+    @GraphicsMode(GraphicsMode.Mode.LEGACY)
+    @Test fun loopButtonCyclesFromSequenceToAllThenOneThenShuffle() {
+        launch(false)
+        val button = activity.findViewById<View>(R.id.btn_loop)
+        assertEquals(activity.getString(R.string.mode_order), button.contentDescription)
+        for (label in listOf(R.string.mode_all, R.string.mode_one, R.string.mode_shuffle, R.string.mode_order)) {
+            button.performClick()
+            assertEquals(activity.getString(label), button.contentDescription)
+        }
+    }
+
     private fun actions(): PlaybackActions =
         MainActivity::class.java.getDeclaredField("actions").apply { isAccessible = true }
             .get(activity) as PlaybackActions

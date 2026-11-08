@@ -353,8 +353,11 @@ class PlaybackScreen(
             CdPlayer.MODE_REPEAT_ONE -> R.drawable.ic_loop_one
             CdPlayer.MODE_REPEAT_ALL -> R.drawable.ic_loop_all
             CdPlayer.MODE_SHUFFLE -> R.drawable.ic_loop_shuffle
-            else -> R.drawable.ic_loop_order
+            else -> R.drawable.ic_loop_all
         })
+        loopIcon.imageTintList = android.content.res.ColorStateList.valueOf(
+            ThemeUtils.themeColor(context, R.attr.cFg))
+        loopIcon.alpha = if (mode == CdPlayer.MODE_SEQUENCE) 0.38f else 1f
         btnLoop.contentDescription = modeLabel(mode)
     }
 

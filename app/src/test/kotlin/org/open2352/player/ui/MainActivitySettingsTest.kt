@@ -2,13 +2,22 @@ package org.open2352.player.ui
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.drawable.BitmapDrawable
+import android.os.Bundle
 import android.os.Looper
 import android.view.View
+import android.widget.ImageView
 import android.widget.LinearLayout
+import android.widget.ScrollView
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.open2352.player.R
+import org.open2352.player.meta.AlbumMeta
+import org.open2352.player.ui.playback.PlaybackScreen
+import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
@@ -21,6 +30,134 @@ import java.util.concurrent.TimeUnit
     MainActivityFixture.Devices::class, MainActivityFixture.Ripper::class, RevealsTest.RevealFactory::class])
 @LooperMode(LooperMode.Mode.PAUSED)
 class MainActivitySettingsTest : MainActivityFixture() {
+    @Test fun placeholderThemeChangesKeepDesignWithoutPlayer() {
+        ThemeUtils.saveMode(RuntimeEnvironment.getApplication(), ThemeUtils.MODE_DARK)
+        launch(false); bind(); forceVeilPlaceholder()
+        assertPlaceholder("veil", R.drawable.placeholder_veil_dark)
+        for ((position, resource) in listOf(0 to R.drawable.placeholder_veil_light, 1 to R.drawable.placeholder_veil_dark)) {
+            selectPlaceholderTheme(position)
+            assertPlaceholder("veil", resource)
+            repeat(3) { bind(); assertPlaceholder("veil", resource) }
+            assertNull(service.getPlayer())
+            assertNull(albumSession().toc)
+            assertFalse(albumSession().discPresent)
+        }
+        assertEquals(0, connects)
+        assertEquals(0, releases)
+    }
+
+    @Test fun placeholderThemeChangesKeepDesignForSameDiscWithoutArt() {
+        ThemeUtils.saveMode(RuntimeEnvironment.getApplication(), ThemeUtils.MODE_DARK)
+        launch(true); bind(); deliver(0, "Placeholder album"); forceVeilPlaceholder()
+        val engine = service.getPlayer()
+        val originalToc = toc
+        val originalMeta = albumSession().meta
+        assertNull(originalMeta!!.coverArt)
+        assertPlaceholder("veil", R.drawable.placeholder_veil_dark)
+        for ((position, resource) in listOf(0 to R.drawable.placeholder_veil_light, 1 to R.drawable.placeholder_veil_dark)) {
+            selectPlaceholderTheme(position)
+            assertPlaceholder("veil", resource)
+            repeat(3) { bind(); assertPlaceholder("veil", resource) }
+            assertSame(engine, service.getPlayer())
+            assertSame(originalToc, albumSession().toc)
+            assertSame(originalMeta, albumSession().meta)
+            assertEquals("Placeholder album", text(R.id.app_title))
+        }
+        assertEquals(1, callbacks.size)
+        assertEquals(1, connects)
+        assertEquals(0, releases)
+    }
+
+    @Test fun placeholderSaveInstanceStateStoresCurrentDesign() {
+        launch(false); forceVeilPlaceholder()
+        val saved = Bundle()
+        controller!!.saveInstanceState(saved)
+        assertEquals("veil", saved.getString("placeholder_design"))
+    }
+
+    @Test fun placeholderBundleOnlyRestoresDesignAndNextResetRolls() {
+        ThemeUtils.saveMode(RuntimeEnvironment.getApplication(), ThemeUtils.MODE_LIGHT)
+        launch(false); forceVeilPlaceholder()
+        val saved = Bundle()
+        controller!!.saveInstanceState(saved)
+        assertEquals("veil", saved.getString("placeholder_design"))
+        destroy()
+        ThemeUtils.saveMode(RuntimeEnvironment.getApplication(), ThemeUtils.MODE_DARK)
+        controller = Robolectric.buildActivity(MainActivity::class.java).create(saved).start().resume()
+        activity = controller!!.get()
+        assertNull(activity.lastNonConfigurationInstance)
+        assertPlaceholder("veil", R.drawable.placeholder_veil_dark)
+        repeat(3) { bind(); assertPlaceholder("veil", R.drawable.placeholder_veil_dark) }
+        placeholderScreen().resetMetaViews()
+        val next = placeholderScreen().appearance.placeholders.current!!
+        assertNotEquals("A real reset must resume rolling after restoration", "veil", next)
+        assertPlaceholder(next, placeholderScreen().appearance.placeholders.resource(next, false))
+    }
+
+    @Test fun placeholderBundleOnlyIgnoresUnknownDesign() {
+        ThemeUtils.saveMode(RuntimeEnvironment.getApplication(), ThemeUtils.MODE_LIGHT)
+        val saved = Bundle().apply { putString("placeholder_design", "unknown-design") }
+        controller = Robolectric.buildActivity(MainActivity::class.java).create(saved).start().resume()
+        activity = controller!!.get()
+        val placeholders = placeholderScreen().appearance.placeholders
+        val current = placeholders.current!!
+        assertTrue(current in placeholders.designs)
+        assertPlaceholder(current, placeholders.resource(current, true))
+        repeat(3) { bind(); assertPlaceholder(current, placeholders.resource(current, true)) }
+    }
+
+    @Test fun placeholderMetadataArtWinsAcrossThemeChanges() {
+        ThemeUtils.saveMode(RuntimeEnvironment.getApplication(), ThemeUtils.MODE_DARK)
+        launch(true); bind(); forceVeilPlaceholder()
+        val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val art = java.io.ByteArrayOutputStream().also {
+            assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
+        }.toByteArray()
+        callbacks[0].onResult(AlbumMeta.empty(toc).also {
+            it.album = "Real artwork"
+            it.coverArt = art
+        })
+        fun assertArtwork() {
+            assertEquals("veil", placeholderScreen().appearance.placeholders.current)
+            val displayed = activity.findViewById<ImageView>(R.id.cover).drawable as BitmapDrawable
+            assertTrue("Metadata bitmap must stay ahead of the placeholder", bitmap.sameAs(displayed.bitmap))
+            assertEquals("Real artwork", text(R.id.app_title))
+        }
+        assertArtwork()
+        for (position in listOf(0, 1)) {
+            selectPlaceholderTheme(position)
+            assertArtwork()
+            repeat(3) { bind(); assertArtwork() }
+        }
+        assertEquals(1, callbacks.size)
+        bitmap.recycle()
+    }
+
+    private fun placeholderScreen(): PlaybackScreen =
+        MainActivity::class.java.getDeclaredField("screen").apply { isAccessible = true }.get(activity) as PlaybackScreen
+
+    private fun forceVeilPlaceholder() {
+        placeholderScreen().appearance.placeholders.restore("veil")
+        placeholderScreen().resetMetaViews()
+    }
+
+    private fun assertPlaceholder(design: String, resource: Int) {
+        assertEquals(design, placeholderScreen().appearance.placeholders.current)
+        assertEquals(resource, Shadows.shadowOf(activity.findViewById<ImageView>(R.id.cover).drawable).createdFromResId)
+    }
+
+    private fun selectPlaceholderTheme(position: Int) {
+        val previous = activity
+        if (activity.findViewById<View>(R.id.about_scrim).visibility != View.VISIBLE) click(R.id.btn_settings)
+        click(R.id.settings_theme)
+        val menu = activity.findViewById<View>(R.id.screen).findViewWithTag<ScrollView>("settings-theme-menu")
+        assertTrue((menu.getChildAt(0) as LinearLayout).getChildAt(position).performClick())
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        activity = controller!!.get()
+        assertNotSame(previous, activity)
+        assertEquals(if (position == 0) ThemeUtils.MODE_LIGHT else ThemeUtils.MODE_DARK, ThemeUtils.loadMode(activity))
+    }
+
     private fun resizeBook(width: Int = 873, height: Int = 903) {
         val screen = MainActivity::class.java.getDeclaredField("screen").apply { isAccessible = true }.get(activity) as org.open2352.player.ui.playback.PlaybackScreen
         screen.adaptiveLayout.windowLayoutController = null

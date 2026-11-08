@@ -1,12 +1,19 @@
 package org.open2352.player.ui
 
 import android.app.Activity
+import android.content.Context
+import android.content.ContextWrapper
+import android.content.res.Resources
 import android.graphics.Bitmap
+import android.graphics.Color
+import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.os.Handler
 import android.os.Looper
 import android.view.MotionEvent
 import android.view.View
 import android.widget.FrameLayout
+import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.TextView
 import org.junit.Assert.*
@@ -334,6 +341,117 @@ class UiLeavesTest {
         assertEquals(View.GONE, menu.visibility)
         assertEquals("16×", activity.findViewById<TextView>(R.id.spin_speed_value).text.toString())
         assertEquals(0, items.childCount)
+    }
+
+    private fun appearance(activity: Activity, light: Boolean, context: Context = activity) =
+        ScreenAppearance(context, light,
+            activity.findViewById(R.id.app_title), activity.findViewById(R.id.now_title),
+            activity.findViewById(R.id.now_by), activity.findViewById(R.id.sleeve),
+            activity.findViewById(R.id.cover), activity.findViewById(R.id.btn_play))
+
+    private fun placeholderContext(activity: Activity, load: (Int) -> Drawable): Context {
+        val resources = object : Resources(activity.assets, activity.resources.displayMetrics,
+            activity.resources.configuration) {
+            override fun getDrawable(id: Int, theme: Theme?): Drawable = load(id)
+        }
+        return object : ContextWrapper(activity) {
+            override fun getResources(): Resources = resources
+        }
+    }
+
+    @Test fun screenAppearanceRepeatedPlaceholdersChangeDesignAndImageResource() {
+        val activity = screen()
+        val cover = activity.findViewById<ImageView>(R.id.cover)
+        for (light in listOf(true, false)) {
+            val appearance = appearance(activity, light)
+            assertNull(appearance.placeholders.current)
+            var previousDesign: String? = null
+            var previousResource = 0
+            repeat(30) {
+                appearance.showPlaceholder()
+                val design = checkNotNull(appearance.placeholders.current)
+                val resource = Shadows.shadowOf(cover.drawable).createdFromResId
+                assertNotEquals(previousDesign, design)
+                assertNotEquals(previousResource, resource)
+                assertEquals(appearance.placeholders.resource(design, light), resource)
+                previousDesign = design
+                previousResource = resource
+            }
+        }
+    }
+
+    @Test fun screenAppearanceRestoresVeilInExactThemeForOnlyOneShow() {
+        val activity = screen()
+        val cover = activity.findViewById<ImageView>(R.id.cover)
+        for ((light, expected) in listOf(true to R.drawable.placeholder_veil_light,
+            false to R.drawable.placeholder_veil_dark)) {
+            val appearance = appearance(activity, light)
+            appearance.placeholders.restore("veil")
+            appearance.showPlaceholder()
+            assertEquals("veil", appearance.placeholders.current)
+            assertEquals(expected, Shadows.shadowOf(cover.drawable).createdFromResId)
+            appearance.showPlaceholder()
+            val next = checkNotNull(appearance.placeholders.current)
+            assertNotEquals("veil", next)
+            assertEquals(appearance.placeholders.resource(next, light),
+                Shadows.shadowOf(cover.drawable).createdFromResId)
+        }
+    }
+
+    @Test fun screenAppearanceEveryPlaceholderRestoresDefaultPaletteWithoutAnotherDrawableLoad() {
+        val red = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply {
+            eraseColor(Color.RED)
+        }
+        try {
+            for (light in listOf(true, false)) {
+                val activity = screen(320)
+                activity.setTheme(if (light) R.style.Theme_Open2352_Light else R.style.Theme_Open2352)
+                val cover = activity.findViewById<ImageView>(R.id.cover)
+                val play = activity.findViewById<PlayPauseButton>(R.id.btn_play)
+                val defaults = AccentColors(activity.resources.getColor(R.color.c_play_default),
+                    activity.resources.getColor(R.color.c_play_ink_default))
+                val appearance = appearance(activity, light, placeholderContext(activity) {
+                    // An Error intentionally escapes the old RuntimeException fallback.
+                    // The ImageView retains its real context for the one display load.
+                    throw AssertionError("placeholder palette must not load a second drawable")
+                })
+                for (design in appearance.placeholders.designs) {
+                    assertNotEquals(defaults, appearance.showCover(red))
+                    assertSame(red, (cover.drawable as BitmapDrawable).bitmap)
+                    appearance.placeholders.restore(design)
+                    assertEquals(defaults, appearance.showPlaceholder())
+                    assertEquals(defaults, appearance.colors)
+                    assertEquals(defaults.accent, play.getPlayColor())
+                    assertEquals(defaults.ink, play.getInkColor())
+                    assertEquals(appearance.placeholders.resource(design, light),
+                        Shadows.shadowOf(cover.drawable).createdFromResId)
+                }
+            }
+        } finally {
+            red.recycle()
+        }
+    }
+
+    @Test fun screenAppearanceRealCoverAndNullPreserveExistingBehaviorAndPendingPlaceholder() {
+        val activity = screen()
+        val appearance = appearance(activity, false)
+        val cover = activity.findViewById<ImageView>(R.id.cover)
+        val red = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        appearance.placeholders.restore("veil")
+        val picked = checkNotNull(CoverColor.pick(red))
+        assertEquals(AccentColors(picked.play, picked.ink), appearance.showCover(red))
+        assertSame(red, (cover.drawable as BitmapDrawable).bitmap)
+        assertFalse(red.isRecycled)
+        assertEquals("veil", appearance.placeholders.current)
+        assertEquals(AccentColors(activity.resources.getColor(R.color.c_play_default),
+            activity.resources.getColor(R.color.c_play_ink_default)), appearance.showCover(null))
+        val cleared = cover.drawable
+        assertTrue(cleared == null || (cleared is BitmapDrawable && cleared.bitmap == null))
+        assertEquals("veil", appearance.placeholders.current)
+        appearance.showPlaceholder()
+        assertEquals("veil", appearance.placeholders.current)
+        assertEquals(R.drawable.placeholder_veil_dark, Shadows.shadowOf(cover.drawable).createdFromResId)
+        red.recycle()
     }
 
     @Test fun screenAppearanceResetsChromaticPaletteForGrayCover() {
