@@ -26,7 +26,7 @@ class AboutCard(
     private var openedAt = 0L
     private var pendingRestore: android.os.Bundle? = null
     private var restoreAnchor: View? = null
-    private var accent = context.getColor(R.color.c_accent)
+    private var accent = context.resources.getColor(R.color.c_accent)
     private var themeMenu: org.open2352.player.ui.overlay.SelectorMenu? = null
 
     init {

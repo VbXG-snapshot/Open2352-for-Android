@@ -183,7 +183,14 @@ class ScreenAppearance(
 
         fun applySystemBars(context: Context, light: Boolean, window: Window) {
             val bg = ThemeUtils.themeColor(context, R.attr.cBg)
-            window.statusBarColor = bg
+            // API 21/22 only support light status icons: composite exactly 15% black.
+            val statusBg = if (light && Build.VERSION.SDK_INT < Build.VERSION_CODES.M) {
+                android.graphics.Color.rgb(
+                    Math.round(android.graphics.Color.red(bg) * 0.85f),
+                    Math.round(android.graphics.Color.green(bg) * 0.85f),
+                    Math.round(android.graphics.Color.blue(bg) * 0.85f))
+            } else bg
+            window.statusBarColor = statusBg
             window.navigationBarColor = bg
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) window.isNavigationBarContrastEnforced = false
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
@@ -193,7 +200,7 @@ class ScreenAppearance(
                     (if (light) mask else 0)
             }
             val contentRoot = window.decorView.findViewById<android.view.ViewGroup>(android.R.id.content).getChildAt(0)
-            if (contentRoot != null) bindStatusScrims(context, window, contentRoot, bg)
+            if (contentRoot != null) bindStatusScrims(context, window, contentRoot, statusBg)
             window.setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
             if (Build.VERSION.SDK_INT >= 35) {
                 window.setDecorFitsSystemWindows(false)
