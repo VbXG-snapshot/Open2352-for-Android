@@ -32,6 +32,7 @@ open class MainActivityFixture {
         val power = application.getSystemService(Context.POWER_SERVICE) as android.os.PowerManager
         Shadows.shadowOf(power).setIgnoringBatteryOptimizations(application.packageName, true)
         Engine.handoff = null
+        Engine.idleProbe = null
         commands.clear()
         modes.clear()
         currentTrackIndex = 0
@@ -132,7 +133,10 @@ open class MainActivityFixture {
         assertFalse("Async handoff deadline", pending.getBoolean(binding))
     }
 
-    fun text(id: Int): String = activity.findViewById<TextView>(id).text.toString()
+    // PlaybackScreen now shows a platform Toast instead of writing the legacy overlay.
+    fun text(id: Int): String = if (id == R.id.toast) {
+        org.robolectric.shadows.ShadowToast.getTextOfLatestToast()?.toString().orEmpty()
+    } else activity.findViewById<TextView>(id).text.toString()
     fun list(): ListView = activity.findViewById(R.id.track_list)
     fun albumSession(): org.open2352.player.ui.album.DiscAlbumSession =
         MainActivity::class.java.getDeclaredField("albumSession").apply { isAccessible = true }
@@ -263,7 +267,18 @@ open class MainActivityFixture {
     }
     @Implements(CdPlayer::class)
     class Engine {
-        companion object { @Volatile var handoff: (() -> Boolean)? = null }
+        companion object {
+            @Volatile var handoff: (() -> Boolean)? = null
+            var idleProbe: (((Any) -> Unit) -> Unit)? = null
+        }
+        @Implementation protected fun `requestIdleSession$app`(expected: Toc, revision: Long,
+            complete: (Any) -> Unit): Boolean {
+            val request = idleProbe ?: return false
+            val field = CdPlayer::class.java.getDeclaredField("idleSessionWorker").apply { isAccessible = true }
+            field.set(real, Thread())
+            request { proof -> field.set(real, null); complete(proof) }
+            return true
+        }
         @Implementation protected fun awaitPlaybackStopped(): Boolean = handoff?.invoke() ?: !Thread.currentThread().isInterrupted
         private lateinit var listener: CdPlayer.Listener
         @Implementation protected fun __constructor__(listener: CdPlayer.Listener) {

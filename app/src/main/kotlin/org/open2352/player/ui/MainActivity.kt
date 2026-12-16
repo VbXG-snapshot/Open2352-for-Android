@@ -9,6 +9,9 @@ import org.open2352.player.R
 import org.open2352.player.engine.CdPlayer
 import org.open2352.player.meta.AlbumMeta
 import org.open2352.player.meta.MetaProvider
+import org.open2352.player.rip.verification.ctdb.CtdbDirectConsent
+import org.open2352.player.rip.verification.ctdb.CtdbQueryStatus
+import org.open2352.player.rip.verification.jobs.VerificationJobs
 import org.open2352.player.ui.about.AboutCard
 import org.open2352.player.ui.album.DiscAlbumSession
 import org.open2352.player.ui.appearance.ScreenAppearance
@@ -58,11 +61,12 @@ open class MainActivity : Activity() {
     /** Activity receives legacy Back only after pre-IME dispatch. The default-priority
      * modern callback likewise leaves the system IME callback ahead of form navigation. */
     @Suppress("DEPRECATION")
+    @android.annotation.SuppressLint("GestureBackNavigation") // API 33+ registers the platform dispatcher in onCreate.
     override fun onBackPressed() {
-        // About can float above a resident draft; Back belongs to the topmost modal first.
-        if (about.handleBack() || ripSettings.handleBack() || editor.handleBack()) return
-        if (Build.VERSION.SDK_INT >= 33) finishAfterTransition() else super.onBackPressed()
+        if (!dismissTopPanel()) super.onBackPressed()
     }
+
+    private fun dismissTopPanel() = about.handleBack() || ripSettings.handleBack() || editor.handleBack()
     override fun onRetainNonConfigurationInstance(): Any {
         retainedForRecreation = true
         val list = findViewById<android.widget.ListView>(R.id.track_list)
@@ -187,6 +191,15 @@ open class MainActivity : Activity() {
             resumeStart = ripCoordinator::startWithDelay
         )
         ripCoordinator.attachOutputAccess(outputAccess)
+        verificationHistory = VerificationHistory(this, outputAccess)
+        ripCoordinator.attachCtdb(CtdbDirectConsent.shared(this)) { status ->
+            if (activityVisible && !activityDestroyed) screen.toast(when (status) {
+                CtdbQueryStatus.PENDING -> "CTDB：查询中"
+                CtdbQueryStatus.FOUND -> "CTDB：已找到参考记录，待抓轨后比对"
+                CtdbQueryStatus.NOT_LISTED -> "CTDB：未收录"
+                CtdbQueryStatus.FAILED -> "CTDB：预查失败，抓轨后将按授权重试"
+            })
+        }
         about = AboutCard(
             context = this,
             host = screen.cardHost,
@@ -197,12 +210,14 @@ open class MainActivity : Activity() {
             blocked = { screen.ripScrim.visibility == View.VISIBLE || screen.editScrim.visibility == View.VISIBLE },
             wordmark = { screen.appearance.wordmark() }
         )
-        about.bindSettings(findViewById(R.id.btn_settings), ::selectTheme)
+        about.bindSettings(findViewById(R.id.btn_settings), ::showVerificationHistory, ::selectTheme)
         val settingsState = savedInstanceState?.getBundle("settings_state")
             ?: if (savedInstanceState?.getBoolean("settings_visible") == true) Bundle() else null
         settingsState?.let { about.restore(it, findViewById(R.id.btn_settings)) }
         if (Build.VERSION.SDK_INT >= 33) {
-            platformBack = android.window.OnBackInvokedCallback { onBackPressed() }.also {
+            platformBack = android.window.OnBackInvokedCallback {
+                if (!dismissTopPanel()) finishAfterTransition()
+            }.also {
                 onBackInvokedDispatcher.registerOnBackInvokedCallback(android.window.OnBackInvokedDispatcher.PRIORITY_DEFAULT, it)
             }
         }
@@ -290,7 +305,7 @@ open class MainActivity : Activity() {
             card = findViewById(R.id.rip_card),
             menu = findViewById(R.id.rip_menu),
             menuItems = findViewById(R.id.rip_menu_items),
-            colors = { screen.appearance.colors },
+            colors = { screen.appearance.controls },
             confirmed = { ripCoordinator.ripConfirmed },
             onCommitted = ripCoordinator::commitOptions,
             onApplied = { ripCoordinator.appliedOptions() },
@@ -300,9 +315,16 @@ open class MainActivity : Activity() {
                 ripCoordinator.cancelledSettings()
             },
             committedOptions = { ripCoordinator.options },
+            onVerificationHistory = ::showVerificationHistory,
+            directAvailable = ripCoordinator.directSettingsCommit != null,
+            commits = ripCoordinator.directSettingsCommit,
             speedSnapshot = playback::speedSnapshot
         )
     }
+
+    private lateinit var verificationHistory: VerificationHistory
+    private var verificationObserver: java.io.Closeable? = null
+    private fun showVerificationHistory() = verificationHistory.open()
 
     private fun setupEditDialog() {
         editor = AlbumEditor(
@@ -313,7 +335,7 @@ open class MainActivity : Activity() {
             editScrim = screen.editScrim,
             editCard = findViewById(R.id.edit_card),
             mainHandler = mainHandler,
-            accent = { screen.appearance.colors.accent },
+            accent = { screen.appearance.controls.accent },
             busy = actions::busy,
             launchDocument = { documentIntent ->
                 startActivityForResult(documentIntent, REQ_COVER)
@@ -338,14 +360,21 @@ open class MainActivity : Activity() {
     protected override fun onResume() {
         super.onResume()
         activityVisible = true
+        verificationHistory.visible(true)
+        verificationObserver?.close()
+        verificationObserver = VerificationJobs.observe(ripCoordinator::canPresentVerification, verificationHistory::current)
         metadataFeedback.resume()
         playback.setVisible(true)
         ripCoordinator.onVisible()
+        ripSettings.resumePresentation()
         resumeBatteryRequest()
     }
 
     protected override fun onPause() {
         activityVisible = false
+        verificationObserver?.close()
+        verificationObserver = null
+        verificationHistory.visible(false)
         super.onPause()
     }
 
@@ -355,6 +384,7 @@ open class MainActivity : Activity() {
         playback.setVisible(false)
         // Screen visibility controls prompts, not accepted connected-device job lifetime.
         // Pending permission/acquisition requests still require a fresh visible request.
+        ripSettings.stopPresentation()
         ripCoordinator.onStopped()
         super.onStop()
     }
@@ -368,10 +398,12 @@ open class MainActivity : Activity() {
     /** Preserve cleanup order and bound-only unbind behavior; queued legacy effects are not removed. */
     protected override fun onDestroy() {
         activityDestroyed = true
+        verificationHistory.close()
         clearBatteryRequest()
         if (Build.VERSION.SDK_INT >= 33) platformBack?.let { onBackInvokedDispatcher.unregisterOnBackInvokedCallback(it) }
         platformBack = null
         actions.stateApplied = null
+        ripSettings.dispose()
         screen.cardHost.dispose()
         albumSession.detachObserver()
         albumSession.lookupObserver = null
@@ -406,6 +438,7 @@ open class MainActivity : Activity() {
                 batteryResultReady = true
                 resumeBatteryRequest()
             }
+            VerificationHistory.REQUEST -> verificationHistory.result(resultCode, data)
             REQ_METADATA_LOG -> metadataFeedback.onDocumentResult(resultCode, data)
             REQ_COVER_FOLDER -> ripCoordinator.onCoverFolderResult(resultCode, data)
             REQ_COVER -> {

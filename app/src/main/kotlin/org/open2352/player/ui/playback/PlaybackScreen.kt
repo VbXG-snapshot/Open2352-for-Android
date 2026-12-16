@@ -288,7 +288,7 @@ class PlaybackScreen(
     }
 
     fun syncAccentColors() {
-        val colors = appearance.colors
+        val colors = appearance.controls
         seekBar.setFillColor(colors.accent)
         adapter.setPlayColors(colors.accent, colors.ink)
         // Rip selection appearance is rendered from a fresh snapshot supplied by the composer.
@@ -297,7 +297,7 @@ class PlaybackScreen(
     }
 
     fun refreshSelectionAccent(display: RenderData) {
-        if (display.ripMode) ripIcon.setColorFilter(appearance.colors.accent)
+        if (display.ripMode) ripIcon.setColorFilter(appearance.controls.accent)
         syncPickAll(display.pickedCount)
     }
 
@@ -371,7 +371,7 @@ class PlaybackScreen(
         btnPlay.setRipMode(true)
         btnPlay.setRipping(false)
         animatePickAll(true)
-        ripIcon.setColorFilter(appearance.colors.accent)
+        ripIcon.setColorFilter(appearance.controls.accent)
         syncPickAll(display.pickedCount)
         adapter.notifyDataSetChanged()
     }
@@ -387,7 +387,7 @@ class PlaybackScreen(
         val layout = pickAll.layoutParams
         layout.width = ThemeUtils.dp(context, 16f)
         pickAll.layoutParams = layout
-        ripIcon.setColorFilter(appearance.colors.accent)
+        ripIcon.setColorFilter(appearance.controls.accent)
         syncPickAll(display.pickedCount)
         adapter.notifyDataSetChanged()
     }
@@ -462,7 +462,7 @@ class PlaybackScreen(
                 info.isChecked = all
             }
         }
-        val colors = appearance.colors
+        val colors = appearance.controls
         if (all || some) {
             pickAllBox.setBackgroundResource(R.drawable.box_checked)
             pickAllBox.background?.mutate()?.setTint(colors.accent)

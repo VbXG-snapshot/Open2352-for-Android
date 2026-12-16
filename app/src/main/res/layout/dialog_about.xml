@@ -55,44 +55,62 @@
             android:layout_height="wrap_content"
             android:layout_marginStart="24dp"
             android:layout_marginEnd="24dp"
-            android:orientation="vertical">
-
-            <TextView
-                android:id="@+id/settings_theme_label"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginBottom="2dp"
-                android:text="@string/desc_theme"
-                android:textColor="?attr/cMuted"
-                android:textSize="12sp" />
+            android:gravity="center_vertical"
+            android:orientation="horizontal">
 
             <LinearLayout
-                android:id="@+id/settings_theme"
-                android:layout_width="match_parent"
-                android:layout_height="32dp"
-                android:importantForAccessibility="yes"
-                android:background="@drawable/field_bg"
-                android:gravity="center_vertical"
-                android:orientation="horizontal"
-                android:paddingBottom="4dp">
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
 
                 <TextView
-                    android:id="@+id/settings_theme_value"
-                    android:layout_width="0dp"
+                    android:id="@+id/settings_theme_label"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_weight="1"
-                    android:singleLine="true"
-                    android:importantForAccessibility="no"
-                    android:textColor="?attr/cFg"
-                    android:textSize="16sp" />
+                    android:layout_marginBottom="2dp"
+                    android:text="@string/desc_theme"
+                    android:textColor="?attr/cMuted"
+                    android:textSize="12sp" />
 
-                <ImageView
-                    android:layout_width="24dp"
-                    android:layout_height="24dp"
-                    android:importantForAccessibility="no"
-                    android:src="@drawable/ic_caret"
-                    android:tint="?attr/cMuted" />
+                <LinearLayout
+                    android:id="@+id/settings_theme"
+                    android:layout_width="match_parent"
+                    android:layout_height="32dp"
+                    android:importantForAccessibility="yes"
+                    android:background="@drawable/field_bg"
+                    android:gravity="center_vertical"
+                    android:orientation="horizontal"
+                    android:paddingBottom="4dp">
+
+                    <TextView
+                        android:id="@+id/settings_theme_value"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:singleLine="true"
+                        android:importantForAccessibility="no"
+                        android:textColor="?attr/cFg"
+                        android:textSize="16sp" />
+
+                    <ImageView
+                        android:layout_width="24dp"
+                        android:layout_height="24dp"
+                        android:importantForAccessibility="no"
+                        android:src="@drawable/ic_caret"
+                        android:tint="?attr/cMuted" />
+                </LinearLayout>
             </LinearLayout>
+
+            <Button
+                android:id="@+id/settings_verification_history"
+                style="?android:attr/borderlessButtonStyle"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:minHeight="48dp"
+                android:text="@string/rip_verification_history"
+                android:textColor="?android:attr/colorAccent" />
         </LinearLayout>
 
         <LinearLayout
@@ -320,7 +338,7 @@
             android:paddingStart="8dp"
             android:paddingEnd="8dp"
             android:text="@string/about_back"
-            android:textColor="@color/c_accent"
+            android:textColor="?android:attr/colorAccent"
             android:textSize="14sp" />
     </LinearLayout>
 </LinearLayout>

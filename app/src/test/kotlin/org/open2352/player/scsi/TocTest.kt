@@ -15,6 +15,39 @@ class TocTest {
         }
         return b
     }
+    @Test fun mixedDiscExposesVerificationSnapshotAlongsideLegacyAudioView() {
+        val toc = Toc.parse(response(26, 0x14, 1, 0, 0x10, 2, 150, 0x10, 170, 900).apply {
+            this[2] = 1; this[3] = 2
+        })
+        assertEquals(1, toc.trackCount())
+        assertEquals(2, toc.getTrack(0).number)
+        val snapshot = toc.discSnapshot
+        assertEquals(listOf(2), snapshot.audioTrackNumbers)
+        val layout = requireNotNull(snapshot.layout)
+        assertFalse(layout.tracks.first().audio)
+        assertEquals(150, layout.tracks.first().endLbaExclusive)
+        toc.tracks.clear(); toc.firstTrack = 7; toc.lastTrack = 8; toc.leadOutLba = 10
+        assertSame(layout, toc.discSnapshot.layout)
+        assertEquals(1, snapshot.firstTrack); assertEquals(2, snapshot.lastTrack)
+        assertEquals(900, layout.leadOutLba)
+        assertEquals(listOf(1, 2), layout.tracks.map { it.number })
+    }
+
+    @Test fun incompleteResponsesAndInferredLeadOutNeverSupplyLayouts() {
+        fun parsed(length: Int) = Toc.parse(response(length, 0x10, 1, 150, 0x10, 170, 900).apply {
+            this[2] = 1; this[3] = 1
+        })
+        val missing = parsed(10)
+        assertEquals(150, missing.leadOutLba)
+        assertTrue(missing.discSnapshot.responseComplete)
+        assertNull(missing.discSnapshot.reportedLeadOutLba)
+        assertNull(missing.discSnapshot.layout)
+        val truncated = parsed(26).discSnapshot
+        assertFalse(truncated.responseComplete)
+        assertEquals(900, truncated.reportedLeadOutLba)
+        assertNull(truncated.layout)
+        assertNull(parsed(17).discSnapshot.layout)
+    }
     @Test fun mixedDescriptorsUseNextDataBoundaryAndPreserveInputOrder() {
         val toc = Toc.parse(response(34, 0x10, 3, 300, 4, 4, 450, 0, 8, 150, 0, 170, 900))
         assertEquals(129, toc.firstTrack); assertEquals(254, toc.lastTrack); assertEquals(900, toc.leadOutLba)

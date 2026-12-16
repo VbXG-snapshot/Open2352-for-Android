@@ -16,7 +16,7 @@ open class BarView @JvmOverloads constructor(context: Context, attrs: AttributeS
     private val paint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val barH = 3 * resources.displayMetrics.density
     private var trackColor = ThemeUtils.themeColor(context, R.attr.cBorder)
-    private var fillColor = context.resources.getColor(R.color.c_accent)
+    private var fillColor = ThemeUtils.themeColor(context, android.R.attr.colorAccent)
     private var fraction = 0f
     private var interactive = false
     private var listener: OnSeekListener? = null

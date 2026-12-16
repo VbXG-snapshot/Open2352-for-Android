@@ -6,6 +6,7 @@ import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.open2352.player.rip.secure.*
+import org.open2352.player.rip.verification.ctdb.*
 import org.open2352.player.scsi.*
 import org.robolectric.RobolectricTestRunner
 import org.robolectric.Shadows
@@ -20,7 +21,16 @@ class ExternalVerificationIntegrationTest {
     @Test fun strictRejectedTrackNeverRunsPostPublicationVerifier() = runTrack(true, false)
     @Test fun cancelledTrackNeverRunsPostPublicationVerifier() = runTrack(false, true)
 
-    private fun runTrack(strict: Boolean, cancel: Boolean) {
+    @Test fun captureKeepsOnlyPublishedOriginalAndSurvivesWorkerExit() = runTrack(false, false, true)
+    @Test fun captureDiscardsRejectedTrack() = runTrack(true, false, true)
+    @Test fun captureDiscardsCancelledTrack() = runTrack(false, true, true)
+    @Test fun brokenCaptureDoesNotBlockOriginalPublication() = runTrack(false, false, true, true)
+
+    @Test fun directHandoffKeepsV1ManifestAndUsesOnlyTheCapturedRevision() =
+        runTrack(false, false, capture = true, direct = true)
+
+    private fun runTrack(strict: Boolean, cancel: Boolean, capture: Boolean = false, broken: Boolean = false,
+                         direct: Boolean = false) {
         val directory = Files.createTempDirectory("external-offline").toFile()
         val events = mutableListOf<String>()
         var external: Any? = null
@@ -37,11 +47,38 @@ class ExternalVerificationIntegrationTest {
             }
             null
         } as RipEngine.Listener
-        val toc = Toc.parse(byteArrayOf(0,18,1,1,0,0,1,0,0,0,0,10,0,0,-86,0,0,0,0,26))
+        val toc = if (direct) Toc.parse(byteArrayOf(0,18,1,1,0,16,1,0,0,0,0,0,0,16,-86,0,0,0,0,16))
+            else Toc.parse(byteArrayOf(0,18,1,1,0,0,1,0,0,0,0,10,0,0,-86,0,0,0,0,26))
         val engine = RipEngine(object : Drive(null) {
             override fun requestSpeed(speedX: Int) = SpeedSetResult.Accepted
             override fun readCd(lba: Int, sectors: Int): ByteArray = error("No raw fallback")
         }, toc, null, directory, listener)
+        val privateRoot = Files.createTempDirectory("verification-private").toFile()
+        val store = org.open2352.player.rip.verification.VerificationJobStore(privateRoot)
+        val priorPcm = if (capture && !strict && !cancel && !broken) {
+            store.begin(listOf(VerificationTrack(1, 0, 1, true))).use { old ->
+                old.beginTrack(1)
+                old.write(ByteArray(2352))
+                old.published("prior.wav", "original")
+                old.commit("prior")
+            }
+            privateRoot.walk().single { it.extension == "pcm" }.also {
+                it.writeBytes(ByteArray(2352) { 1 }) // Only a full rehash detects this change.
+            }
+        } else null
+        val consent = if (direct) CtdbDirectConsent({ privateRoot }, true, true,
+            CtdbLookupRepository(offlineClient { error("No network") }, {}), { it.run() }, { true }) else null
+        if (capture) {
+            if (broken) { privateRoot.deleteRecursively(); privateRoot.createNewFile() }
+            engine.setVerificationCapture(store, 77L, accurateRip = true, ctdb = direct, offsetFrames = -6)
+            if (consent != null) {
+                val choice = consent.commit(CtdbDirectChoice.confirmed(CtdbLocalChoices(true, true, true)))!!
+                val prefetch = CtdbPrefetch(consent) { fail() }
+                prefetch.media(toc, 77L)
+                engine.setCtdbHandoff(prefetch.capture(choice))
+                prefetch.media(null, null) // UI detached; the capture still owns its immutable binding.
+            }
+        }
         val local = TrackQualityReport(5, 0, 3, 1, -1, true,
             AudioErrorEvidence(listOf(10), listOf(10), RecoveryBasis.LocalObservations, 10, 26))
         if (strict) engine.setPublicationPolicy(PublicationPolicy.RequireQualifiedCache)
@@ -60,6 +97,30 @@ class ExternalVerificationIntegrationTest {
             val worker = RipEngine::class.java.getDeclaredField("thread").apply { isAccessible = true }.get(engine) as Thread
             worker.join(5000); assertFalse(worker.isAlive)
             Shadows.shadowOf(Looper.getMainLooper()).idle()
+            if (capture && !broken && !strict && !cancel) {
+                assertTrue("USB worker must not scrub prior disc PCM", priorPcm!!.exists())
+                assertNull(store.acquire(priorPcm.parentFile!!.name))
+                assertNotNull(job!!.verificationJobId)
+                store.acquire(job!!.verificationJobId!!)!!.use { lease ->
+                    assertEquals(1, lease.tracks.single().track.number)
+                    assertEquals(16L * 2352, lease.tracks.single().length)
+                    assertTrue(lease.tracks.single().output.endsWith(".wav", ignoreCase = true))
+                    assertTrue(lease.metadata.contains("generation=77"))
+                    val report = org.open2352.player.rip.verification.LocalVerification.report(lease) { false }
+                    assertTrue(report, report.contains("偏移 -6 帧"))
+                    assertEquals(direct, report.contains("CTDB"))
+                    if (consent != null) {
+                        assertEquals("v=1;generation=77;ar=true;ctdb=true;offset=-6;mode=SafeLocalConsistency;" +
+                            "policy=AllowLocalConsistency;source=original;failed=0;layout=1:16:0|170:16:16", lease.metadata)
+                        assertNotNull(consent.accessFor(lease))
+                        consent.commit(null)
+                        assertNull(consent.accessFor(lease))
+                    }
+                }
+            } else {
+                assertNull(job!!.verificationJobId)
+                if (!broken) assertTrue(store.restore().isEmpty())
+            }
             if (strict || cancel) {
                 assertNull("Unpublished tracks must not run post-publication verification", external)
                 assertTrue(job!!.audioErrors.correctedLbas.isEmpty())
@@ -78,6 +139,6 @@ class ExternalVerificationIntegrationTest {
             assertEquals(setOf(10), job!!.audioErrors.correctedLbas)
             assertEquals(listOf("external", "published", "terminated"), events)
             assertEquals(1, directory.listFiles()!!.size)
-        } finally { directory.deleteRecursively() }
+        } finally { directory.deleteRecursively(); privateRoot.deleteRecursively() }
     }
 }

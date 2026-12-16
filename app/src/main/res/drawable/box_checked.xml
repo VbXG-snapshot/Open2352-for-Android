@@ -1,6 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- 勾选后：实心，填充色在代码里染成 播放键色（封面取色，无盘时落到 强调色） -->
 <shape xmlns:android="http://schemas.android.com/apk/res/android" android:shape="rectangle">
-    <solid android:color="@color/c_accent" />
+    <solid android:color="?android:attr/colorAccent" />
     <corners android:radius="2dp" />
 </shape>

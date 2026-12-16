@@ -9,6 +9,7 @@ import android.provider.DocumentsContract
 import org.open2352.player.R
 import org.open2352.player.scsi.Toc
 import org.open2352.player.rip.*
+import org.open2352.player.rip.verification.publication.RepairPublicationJournal
 import android.provider.MediaStore
 import java.io.IOException
 import java.util.UUID
@@ -136,42 +137,65 @@ class RipOutputAccess(
         }
     }
 
+    private fun pendingUris(directory: File): Set<Uri> {
+        val journal = File(directory, ".pending")
+        if (!journal.exists()) return emptySet()
+        if (journal.canonicalFile != journal || !journal.isFile || journal.length() > 65536L)
+            throw IOException("Cannot identify pending output")
+        return journal.readLines().filter { it.isNotBlank() }.mapTo(mutableSetOf(), Uri::parse)
+    }
+
+    /** Both the pre-insert album reservation and the optional item journal are
+     * private. A URI alone (or an album currently held by another writer) is never
+     * authority to delete. Never publish on allocation: only a verified retry may. */
+    private fun recoverStaging(root: File, publication: MediaStorePublication) {
+        val directories = root.listFiles() ?: throw IOException("Cannot enumerate output reservations")
+        val reserved by lazy { RepairPublicationJournal.reservedMedia(context.noBackupFilesDir) }
+        for (directory in directories) {
+            if (directory in activeStaging || !directory.isDirectory || directory.canonicalFile != directory) continue
+            try {
+                val marker = File(directory, ".album")
+                if (!marker.isFile || marker.canonicalFile != marker || marker.length() !in 1L..4096L) continue
+                val album = marker.readText()
+                if (album != sanitizeDirName(album) || album in activeStaging.values || album == "." || album == "..") continue
+                val path = "Music/Open2352/$album/"
+                val candidates = mutableSetOf<Uri>()
+                val collection = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
+                context.contentResolver.query(collection, arrayOf(MediaStore.Audio.Media._ID),
+                    "${MediaStore.Audio.Media.RELATIVE_PATH} = ? AND ${MediaStore.Audio.Media.IS_PENDING} = 1",
+                    arrayOf(path), null).use { rows ->
+                    if (rows == null) throw IOException("Cannot recover reserved album")
+                    while (rows.moveToNext()) candidates += ContentUris.withAppendedId(collection, rows.getLong(0))
+                }
+                val journaled = pendingUris(directory)
+                candidates.addAll(journaled)
+                val repair = RepairPublicationJournal.stagedMedia(directory)
+                if (repair != null) candidates += repair
+                var retain = false
+                for (uri in candidates) {
+                    try {
+                        if (activeStaging.keys.any { uri in pendingUris(it) } ||
+                            publication.recoverPending(uri, path, uri in journaled, uri == repair || uri in reserved))
+                            retain = true
+                    } catch (_: Exception) { retain = true }
+                }
+                if (!retain) directory.deleteRecursively()
+            } catch (_: Exception) { /* Keep the reservation for a later recovery attempt. */ }
+        }
+    }
+
     /** Recover only our journaled pending entries, never a global MediaStore sweep. */
     fun allocateJob(album: String?): RipOutputJob? = synchronized(allocationLock) {
         if (Build.VERSION.SDK_INT < 29) {
             val dir = createOutputDir(album) ?: return@synchronized null
             return@synchronized RipOutputJob(dir.name, dir, dir, null)
         }
-        val root = File(context.filesDir, "rip-staging").apply { mkdirs() }
-        val publication = MediaStorePublication(context.contentResolver)
-        for (directory in root.listFiles().orEmpty()) {
-            if (!directory.isDirectory || activeStaging.contains(directory.absolutePath)) continue
-            try {
-                // Album reservation is persisted before insert, covering a crash before URI journaling.
-                val albumMarker = File(directory, ".album")
-                if (albumMarker.exists()) {
-                    val path = "Music/Open2352/${albumMarker.readText()}/"
-                    context.contentResolver.query(MediaStore.Audio.Media.EXTERNAL_CONTENT_URI,
-                        arrayOf(MediaStore.Audio.Media._ID),
-                        "${MediaStore.Audio.Media.RELATIVE_PATH} = ? AND ${MediaStore.Audio.Media.IS_PENDING} = 1",
-                        arrayOf(path), null).use { cursor ->
-                        if (cursor == null) throw IOException("Cannot recover owned album")
-                        while (cursor.moveToNext()) publication.delete(ContentUris.withAppendedId(
-                            MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, cursor.getLong(0)))
-                    }
-                }
-                val journal = File(directory, ".pending")
-                if (journal.exists()) for (line in journal.readLines().filter { it.isNotBlank() }) {
-                    val uri = Uri.parse(line)
-                    context.contentResolver.query(uri, arrayOf(MediaStore.Audio.Media.IS_PENDING), null, null, null).use { cursor ->
-                        if (cursor == null) throw IOException("Cannot recover pending entry")
-                        if (cursor.moveToFirst() && cursor.getInt(0) == 1) publication.delete(uri)
-                    }
-                }
-                directory.deleteRecursively()
-            } catch (_: Exception) { /* Retain owned journal for a later retry. */ }
-        }
         try {
+            val root = File(context.filesDir.canonicalFile, "rip-staging").apply { mkdirs() }
+            if (root.canonicalFile != root) return@synchronized null
+            val publication = MediaStorePublication(context.contentResolver)
+            recoverStaging(root, publication)
+
             val used = reservedAlbums.toMutableSet()
             // Failed recovery keeps exclusive ownership, including after process restart.
             // Do not reuse its album path while a future recovery can still delete pending rows.
@@ -195,11 +219,11 @@ class RipOutputAccess(
             while (used.contains(name)) name = "${base}_${suffix++}"
             val staging = File(root, UUID.randomUUID().toString())
             if (!staging.mkdir()) return@synchronized null
-            try { File(staging, ".album").writeText(name) }
+            try { File(staging, ".album").outputStream().use { it.write(name.toByteArray()); it.fd.sync() } }
             catch (e: IOException) { staging.deleteRecursively(); throw e }
-            reservedAlbums.add(name); activeStaging.add(staging.absolutePath)
+            reservedAlbums.add(name); activeStaging[staging] = name
             RipOutputJob(name, staging, null, publication) {
-                synchronized(allocationLock) { activeStaging.remove(staging.absolutePath) }
+                synchronized(allocationLock) { activeStaging.remove(staging) }
             }
         } catch (_: Exception) { null }
     }
@@ -220,7 +244,7 @@ class RipOutputAccess(
     companion object {
         private val allocationLock = Any()
         private val reservedAlbums = mutableSetOf<String>()
-        private val activeStaging = mutableSetOf<String>()
+        private val activeStaging = mutableMapOf<File, String>()
     }
 
     private fun sanitizeDirName(name: String?): String {

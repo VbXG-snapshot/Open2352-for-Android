@@ -16,6 +16,14 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.open2352.player.R
 import org.open2352.player.meta.AlbumMeta
+import org.open2352.player.rip.verification.ctdb.CtdbDirectChoice
+import org.open2352.player.rip.verification.ctdb.CtdbDirectConsent
+import org.open2352.player.rip.verification.ctdb.CtdbLocalChoices
+import org.open2352.player.rip.verification.ctdb.CtdbLookupRepository
+import org.open2352.player.rip.verification.ctdb.OfflineHttps
+import org.open2352.player.rip.verification.ctdb.offlineClient
+import org.open2352.player.ui.ripping.RipCoordinator
+import org.open2352.player.ui.ripping.RipOptions
 import org.open2352.player.ui.playback.PlaybackScreen
 import org.robolectric.Robolectric
 import org.robolectric.RobolectricTestRunner
@@ -276,6 +284,363 @@ class MainActivitySettingsTest : MainActivityFixture() {
         assertEquals(1, ripStarts); assertEquals(0, ripCancels)
     }
 
+    @Test fun verificationHistorySelectsCheckpointBeforeOpeningLocalDocument() {
+        launch(true); bind(); openSettings()
+        val id = java.util.UUID.randomUUID().toString()
+        val root = activity.noBackupFilesDir
+        val jobs = org.open2352.player.rip.verification.jobs.VerificationJobs
+        jobs.worker.submit {
+            org.open2352.player.rip.verification.jobs.VerificationQueue(root).record(id, "原始抓轨 $id\n轨 1") { false }
+        }.get(10, TimeUnit.SECONDS)
+        click(R.id.rip_verification_history)
+        jobs.worker.submit {}.get(10, TimeUnit.SECONDS)
+        settle()
+        val history = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+        assertNotNull("History should open even after window focus changes", history)
+        history.listView.performItemClick(null, 0, 0L)
+        val detail = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+        detail.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        val pick = Shadows.shadowOf(activity).nextStartedActivityForResult
+        assertEquals(android.content.Intent.ACTION_OPEN_DOCUMENT, pick.intent.action)
+        assertTrue(pick.intent.getBooleanExtra(android.content.Intent.EXTRA_LOCAL_ONLY, false))
+        assertEquals(0, ripStarts)
+    }
+
+    @Test fun directCtdbIsSeparateAndUnavailableInProduction() {
+        launch(true); bind(); openSettings()
+        val direct = activity.findViewById<android.widget.CheckBox>(R.id.rip_ctdb_direct)
+        assertFalse(direct.isChecked || direct.isEnabled)
+        val local = activity.findViewById<android.widget.CheckBox>(R.id.rip_verification)
+        local.performClick()
+        assertTrue(local.isChecked)
+        click(R.id.rip_apply); settle(); openSettings()
+        assertFalse("Local verification must not migrate into online consent", direct.isChecked)
+        assertFalse(direct.isEnabled)
+        assertEquals(0, ripStarts)
+    }
+
+    @Test fun retainedCtdbPreflightSurvivesRotationAndOnlyDeliversToReplacementSink() {
+        val raw = byteArrayOf(0,18,1,1,0,16,1,0,0,0,0,0,0,16,-86,0,0,0,0,32)
+        toc = org.open2352.player.scsi.Toc.parse(raw)
+        launch(true); bind()
+        val coordinator = MainActivity::class.java.getDeclaredField("ripCoordinator").apply { isAccessible = true }
+            .get(activity) as RipCoordinator
+        val pending = mutableListOf<Runnable>()
+        val consent = CtdbDirectConsent({ activity.noBackupFilesDir }, true, true,
+            CtdbLookupRepository(offlineClient { OfflineHttps(it) }, { pending.add(it) }), { it.run() })
+        val speed = org.open2352.player.engine.CdPlayer::class.java.getDeclaredField("speedSnapshot").apply { isAccessible = true }
+        speed.set(service.getPlayer(), org.open2352.player.scsi.DriveSpeedSnapshot(9))
+        coordinator.attachCtdb(consent) { fail("Old presentation retained") }
+        coordinator.commitOptions(RipOptions().linked(CtdbDirectChoice.confirmed(CtdbLocalChoices(false, false, false))))
+        val choice = coordinator.options.ctdbDirect!!
+        val prefetch = RipCoordinator::class.java.getDeclaredField("prefetch").apply { isAccessible = true }
+            .get(coordinator) as org.open2352.player.rip.verification.ctdb.CtdbPrefetch
+        val probe = prefetch.preparePreflight(choice, toc, 9)!!
+        var replacement = 0
+        coordinator.attachCtdb(consent) { replacement++ }
+        val script = org.open2352.player.scsi.DriveTest.Script(byteArrayOf(0,10,1,1,0,16,1,0,0,0,0,0), raw)
+        val result = java.util.concurrent.FutureTask {
+            probe.run(org.open2352.player.scsi.Drive(script, { 0L }, {})) { true }
+        }
+        Thread(result).start()
+        assertEquals(org.open2352.player.scsi.SessionProof.SINGLE, result.get(5, TimeUnit.SECONDS))
+        pending.single().run(); settle()
+        assertEquals(1, replacement)
+        assertNotNull(prefetch.capture(choice))
+        coordinator.ctdbMediaChanged(null)
+        assertNull(prefetch.capture(choice))
+    }
+
+    @Test fun serviceEjectDuringRotationCancelsPreRipNetworkButKeepsHandedOffProof() {
+        toc = org.open2352.player.scsi.Toc.parse(byteArrayOf(0,18,1,1,0,16,1,0,0,0,0,0,0,16,-86,0,0,0,0,32))
+        launch(true); bind()
+        val coordinator = MainActivity::class.java.getDeclaredField("ripCoordinator").apply { isAccessible = true }
+            .get(activity) as RipCoordinator
+        val pending = mutableListOf<Runnable>()
+        var sends = 0
+        val root = activity.noBackupFilesDir
+        val consent = CtdbDirectConsent({ root }, true, true,
+            CtdbLookupRepository(offlineClient { sends++; OfflineHttps(it) }, { pending.add(it) }), { it.run() }, { true })
+        coordinator.attachCtdb(consent) { fail("Stale UI delivery") }
+        coordinator.commitOptions(RipOptions().linked(CtdbDirectChoice.confirmed(CtdbLocalChoices(false, false, false))))
+        val choice = coordinator.options.ctdbDirect!!
+        val prefetch = RipCoordinator::class.java.getDeclaredField("prefetch").apply { isAccessible = true }
+            .get(coordinator) as org.open2352.player.rip.verification.ctdb.CtdbPrefetch
+        val handoff = prefetch.capture(choice)!!
+        val store = org.open2352.player.rip.verification.VerificationJobStore(root)
+        store.begin(toc.discSnapshot.layout!!.tracks).use { sink ->
+            handoff.bind(sink, "1:16:0|170:16:32")
+            coordinator.detachUi(activity)
+            service.setUiListener(null)
+            service.onState(org.open2352.player.engine.CdPlayer.STATE_NO_DISC)
+            assertNull(prefetch.capture(choice))
+            pending.single().run(); settle()
+            assertEquals(0, sends)
+            assertTrue(java.io.File(root, "verification-jobs/${sink.jobId}/ctdb-direct").isFile)
+        }
+    }
+
+    private fun heldApply(): () -> Unit {
+        toc = org.open2352.player.scsi.Toc.parse(byteArrayOf(0,18,1,1,0,16,1,0,0,0,0,0,0,16,-86,0,0,0,0,32))
+        launch(true); bind()
+        val coordinator = MainActivity::class.java.getDeclaredField("ripCoordinator").apply { isAccessible = true }
+            .get(activity) as RipCoordinator
+        val consent = CtdbDirectConsent({ activity.noBackupFilesDir }, true, true,
+            CtdbLookupRepository(offlineClient { error("No network") }, { fail() }), { it.run() })
+        org.open2352.player.engine.CdPlayer::class.java.getDeclaredField("speedSnapshot").apply { isAccessible = true }
+            .set(service.getPlayer(), org.open2352.player.scsi.DriveSpeedSnapshot(9))
+        coordinator.attachCtdb(consent)
+        assertTrue(coordinator.requestSettings())
+        var release: (() -> Unit)? = null
+        Engine.idleProbe = { complete -> release = { complete(org.open2352.player.scsi.SessionProof.UNSUPPORTED) } }
+        coordinator.commitOptions(RipOptions().linked(CtdbDirectChoice.confirmed(CtdbLocalChoices(false, false, false))))
+        coordinator.appliedOptions()
+        assertTrue(service.getPlayer()!!.sessionProbeBusy)
+        return release!!
+    }
+
+    @Test fun heldApplyDefersPermissionUntilReleaseAndNeverRepeatsBeginOnGrant() {
+        val release = heldApply()
+        click(R.id.btn_play); click(R.id.btn_play)
+        assertNull(Shadows.shadowOf(activity).lastRequestedPermission)
+        assertTrue(text(R.id.toast).contains("停止"))
+        release(); settle()
+        assertEquals(1001, Shadows.shadowOf(activity).lastRequestedPermission.requestCode)
+        assertEquals(0, ripStarts)
+        activity.onRequestPermissionsResult(1001, arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+            intArrayOf(PackageManager.PERMISSION_GRANTED))
+        awaitHandoff()
+        assertEquals(1, ripStarts)
+    }
+
+    @Test fun heldApplyThenRotationCancelsRipEvenAfterResume() {
+        val release = heldApply()
+        Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        click(R.id.btn_play)
+        val retained = activity.onRetainNonConfigurationInstance()
+        destroy()
+        controller = Robolectric.buildActivity(MainActivity::class.java)
+        Shadows.shadowOf(controller!!.get()).setLastNonConfigurationInstance(retained)
+        controller!!.create().start().resume().visible(); activity = controller!!.get()
+        release(); settle()
+        assertEquals(0, ripStarts)
+    }
+
+    @Test fun heldApplyDuringStorageGrantResumesAfterProbeWithoutAnotherPrompt() {
+        val firstRelease = heldApply()
+        firstRelease()
+        click(R.id.btn_play)
+        val permission = Shadows.shadowOf(activity).lastRequestedPermission
+        assertNotNull(permission)
+        val coordinator = MainActivity::class.java.getDeclaredField("ripCoordinator").apply { isAccessible = true }
+            .get(activity) as RipCoordinator
+        lateinit var release: () -> Unit
+        Engine.idleProbe = { complete -> release = { complete(org.open2352.player.scsi.SessionProof.UNSUPPORTED) } }
+        coordinator.appliedOptions()
+        activity.onRequestPermissionsResult(1001, arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
+            intArrayOf(PackageManager.PERMISSION_GRANTED))
+        assertEquals(0, ripStarts)
+        release(); settle()
+        assertSame(permission, Shadows.shadowOf(activity).lastRequestedPermission)
+        assertEquals(1, ripStarts)
+    }
+
+    @Test fun heldApplyThenChangedOptionsRequiresFreshRequest() {
+        val release = heldApply()
+        Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        click(R.id.btn_play)
+        val coordinator = MainActivity::class.java.getDeclaredField("ripCoordinator").apply { isAccessible = true }
+            .get(activity) as RipCoordinator
+        coordinator.commitOptions(RipOptions(speed = 4))
+        click(R.id.btn_play)
+        assertTrue(text(R.id.toast), text(R.id.toast).contains("重试"))
+        release(); settle()
+        assertEquals(0, ripStarts)
+    }
+
+    @Test fun heldApplyThenDisconnectDoesNotReplayPlay() {
+        val release = heldApply()
+        click(R.id.btn_stop); click(R.id.btn_play)
+        service.deviceDetached()
+        release(); settle()
+        assertTrue(commands.isEmpty()); assertEquals(0, ripStarts)
+    }
+
+    @Test fun heldApplyThenStartDefersOneRipUntilProbeReturns() {
+        val release = heldApply()
+        Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        click(R.id.btn_play); click(R.id.btn_play)
+        assertEquals(0, ripStarts); assertFalse(service.ripDriveOccupied)
+        release(); settle()
+        assertEquals(1, ripStarts)
+    }
+
+    @Test fun heldApplyThenPlayDefersOnePlaybackUntilProbeReturns() {
+        val release = heldApply()
+        click(R.id.btn_stop); click(R.id.btn_play); click(R.id.btn_play)
+        assertTrue(commands.isEmpty())
+        release(); settle()
+        assertEquals(listOf("play"), commands)
+    }
+
+    @Test fun heldApplyThenStopDoesNotReplayPlayback() {
+        val release = heldApply()
+        click(R.id.btn_stop); click(R.id.btn_play); click(R.id.btn_stop)
+        release(); settle()
+        assertTrue(commands.isEmpty()); assertEquals(0, ripStarts)
+    }
+
+    @Test fun heldApplyThenReplacementNeverStartsOldRip() {
+        val release = heldApply()
+        Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        click(R.id.btn_play)
+        toc = twoTrackDisc()
+        release(); settle()
+        assertEquals(0, ripStarts)
+    }
+
+    @Test fun appliedOptInWithoutIdleOwnershipExplainsWhyProofIsDeferred() {
+        toc = org.open2352.player.scsi.Toc.parse(byteArrayOf(0,18,1,1,0,16,1,0,0,0,0,0,0,16,-86,0,0,0,0,32))
+        launch(true); bind()
+        val coordinator = MainActivity::class.java.getDeclaredField("ripCoordinator").apply { isAccessible = true }
+            .get(activity) as RipCoordinator
+        val consent = CtdbDirectConsent({ activity.noBackupFilesDir }, true, true,
+            CtdbLookupRepository(offlineClient { error("No permission to send") }, { fail() }), { it.run() })
+        coordinator.attachCtdb(consent)
+        coordinator.commitOptions(RipOptions().linked(CtdbDirectChoice.confirmed(CtdbLocalChoices(false, false, false))))
+        coordinator.appliedOptions()
+        settle()
+        assertTrue(text(R.id.toast), text(R.id.toast).contains("整盘抓轨"))
+        assertEquals(0, ripStarts)
+    }
+
+    @Test fun obsoleteInvalidationCannotClearReplacementGenerationOnTheSameDrive() {
+        launch(true); bind(); openSettings()
+        val speed = org.open2352.player.engine.CdPlayer::class.java.getDeclaredField("speedSnapshot").apply { isAccessible = true }
+        speed.set(service.getPlayer(), org.open2352.player.scsi.DriveSpeedSnapshot(10))
+        Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        click(R.id.rip_confirm); settle()
+        val listener = handedListener!!
+        try {
+            val replacement = org.open2352.player.scsi.DriveSpeedSnapshot(11)
+            speed.set(service.getPlayer(), replacement)
+            listener.onMediaInvalidated()
+            assertSame(replacement, speed.get(service.getPlayer()))
+        } finally { listener.onTerminated(org.open2352.player.rip.RipSummary(0, 1, false)) }
+    }
+
+    @Test fun directCtdbReusesAppliedDiscAcrossReconnectAndRipAndInvalidatesOldCallbacks() {
+        fun trustedDisc() = org.open2352.player.scsi.Toc.parse(byteArrayOf(
+            0,18,1,1,0,16,1,0,0,0,0,0,0,16,-86,0,0,0,0,32))
+        toc = trustedDisc()
+        launch(true); bind()
+        val coordinator = MainActivity::class.java.getDeclaredField("ripCoordinator").apply { isAccessible = true }
+            .get(activity) as RipCoordinator
+        val pending = mutableListOf<Runnable>()
+        var sends = 0
+        val consent = CtdbDirectConsent({ activity.noBackupFilesDir }, true, true,
+            CtdbLookupRepository(offlineClient { sends++; OfflineHttps(it) }, { pending.add(it) }),
+            { it.run() }, trustedSession = { true })
+        var callbacks = 0
+        coordinator.attachCtdb(consent) { callbacks++ }
+        val local = RipOptions(verificationEnabled = true, accurateRipEnabled = false, ctdbEnabled = true)
+        coordinator.commitOptions(local)
+        bind()
+        assertTrue(pending.isEmpty())
+        val draft = local.linked(CtdbDirectChoice.confirmed(CtdbLocalChoices(true, false, true)))
+        coordinator.commitOptions(draft)
+        val granted = coordinator.options
+        assertTrue(granted.ctdbDirect!!.revision > 0L)
+        bind()
+        assertEquals(1, pending.size)
+        pending[0].run() // The result is posted, not delivered yet.
+        toc = trustedDisc()
+        engineListeners.last().onTrackList(toc)
+        settle()
+        assertEquals(0, callbacks)
+        assertEquals(2, pending.size)
+        assertEquals(0, ripStarts)
+        assertTrue(coordinator.requestSettings())
+        coordinator.commitOptions(granted)
+        Shadows.shadowOf(RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.WRITE_EXTERNAL_STORAGE)
+        coordinator.begin(); settle()
+        assertEquals(1, ripStarts)
+        assertEquals(2, pending.size)
+        coordinator.commitOptions(granted.copy(ctdbEnabled = false))
+        pending[1].run(); settle()
+        assertNull(consent.access())
+        assertEquals(1, sends)
+        assertEquals(0, callbacks)
+        handedListener!!.onTerminated(org.open2352.player.rip.RipSummary(1, 0, false))
+        coordinator.commitOptions(draft)
+        coordinator.commitOptions(coordinator.options.copy(verificationEnabled = false))
+        assertNull(consent.access())
+    }
+
+    @Test fun verificationChoicesAreLocalOnlyAndCommitOnlyOnApply() {
+        launch(true); bind(); openSettings()
+        val card = activity.findViewById<View>(R.id.rip_card)
+        val enabled = card.findViewById<android.widget.CheckBox>(R.id.rip_verification)
+        val ar = card.findViewById<android.widget.CheckBox>(R.id.rip_accuraterip)
+        val ctdb = card.findViewById<android.widget.CheckBox>(R.id.rip_ctdb)
+        val offset = card.findViewById<android.widget.EditText>(R.id.rip_drive_offset)
+        val privacy = text(R.id.rip_verification_privacy)
+        for (notice in listOf("仅在本地", "未获准", "不上传", "不提交")) assertTrue(privacy.contains(notice))
+        assertFalse(enabled.isChecked)
+        assertTrue(ar.isChecked && ctdb.isChecked)
+        assertFalse(ar.isEnabled || ctdb.isEnabled || offset.isEnabled)
+        enabled.performClick(); ar.performClick(); offset.setText("-6")
+        click(R.id.rip_back); settle(); openSettings()
+        assertFalse(enabled.isChecked)
+        assertTrue(ar.isChecked && ctdb.isChecked)
+        assertEquals("", offset.text.toString())
+        enabled.performClick(); ctdb.performClick(); offset.setText("-12")
+        choose(R.id.spin_format_btn, 0)
+        click(R.id.rip_apply); settle(); openSettings()
+        assertTrue(enabled.isChecked && ar.isChecked && !ctdb.isChecked)
+        assertEquals("-12", offset.text.toString())
+        assertEquals(0, ripStarts)
+    }
+
+    @Test fun verificationOffsetRejectsOverflowAndKeepsZeroDistinctFromUnknown() {
+        launch(true); bind(); openSettings()
+        val card = activity.findViewById<View>(R.id.rip_card)
+        card.findViewById<android.widget.CheckBox>(R.id.rip_verification).performClick()
+        val offset = card.findViewById<android.widget.EditText>(R.id.rip_drive_offset)
+        offset.setText("2147483648")
+        click(R.id.rip_confirm); settle()
+        assertNotNull(offset.error)
+        assertEquals(0, ripStarts)
+        offset.setText("0")
+        click(R.id.rip_apply); settle(); openSettings()
+        assertEquals("0", offset.text.toString())
+        offset.setText("")
+        click(R.id.rip_apply); settle(); openSettings()
+        assertEquals("", offset.text.toString())
+    }
+
+    @Test fun restoredVerificationDraftAndHistoryDoNotCommitOrStart() {
+        launch(true); bind()
+        val screen = placeholderScreen()
+        var visits = 0
+        val settings = org.open2352.player.ui.ripping.RipSettingsCard(
+            activity, screen.cardHost, screen.ripScrim, activity.findViewById(R.id.rip_card),
+            activity.findViewById(R.id.rip_menu), activity.findViewById(R.id.rip_menu_items),
+            { screen.appearance.colors }, { false }, { fail() }, { fail() }, { fail() }, { fail() },
+            onVerificationHistory = { visits++ })
+        val draft = settings.options.copy(verificationEnabled = true, accurateRipEnabled = false, driveOffsetFrames = 6)
+        settings.restoreDraft(draft, null); settle()
+        val history = activity.findViewById<View>(R.id.rip_verification_history)
+        assertEquals(View.VISIBLE, history.visibility)
+        assertTrue(history.performClick())
+        assertEquals(1, visits)
+        assertEquals(draft, settings.captureDraft())
+        assertFalse(settings.options.verificationEnabled)
+        assertNull(settings.options.driveOffsetFrames)
+        assertEquals(0, ripStarts)
+    }
+
     @Test fun verificationSettingsStayAboveActionsWithoutPublicationPolicy() {
         launch(true); bind(); openSettings()
         val root = activity.findViewById<View>(R.id.rip_apply).rootView
@@ -372,7 +737,7 @@ class MainActivitySettingsTest : MainActivityFixture() {
         assertNull(handedTree)
         assertTrue(handedOutput!!.isDirectory)
         handedListener!!.onWarning("characterized warning")
-        assertEquals("characterized warning", text(R.id.toast))
+        assertEquals("characterized warning", org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
         handedListener!!.onAllDone(1, 0)
         handedListener!!.onTerminated(org.open2352.player.rip.RipSummary(1, 0, false))
         destroy()
@@ -395,7 +760,7 @@ class MainActivitySettingsTest : MainActivityFixture() {
         activity.onRequestPermissionsResult(1001, arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
             intArrayOf(PackageManager.PERMISSION_DENIED))
         assertEquals(0, ripStarts)
-        assertEquals(activity.getString(R.string.perm_storage_rationale), text(R.id.toast))
+        assertEquals(activity.getString(R.string.perm_storage_rationale), org.robolectric.shadows.ShadowToast.getTextOfLatestToast())
         activity.onRequestPermissionsResult(1001, arrayOf(Manifest.permission.WRITE_EXTERNAL_STORAGE),
             intArrayOf(PackageManager.PERMISSION_GRANTED))
         awaitHandoff()

@@ -8,6 +8,7 @@ import android.util.Log
 import org.open2352.player.scsi.Drive
 import org.open2352.player.scsi.DriveSpeedSnapshot
 import org.open2352.player.scsi.ScsiException
+import org.open2352.player.scsi.SessionProof
 import org.open2352.player.scsi.Toc
 import org.open2352.player.usb.BotTransport
 import java.util.Random
@@ -94,6 +95,98 @@ open class CdPlayer(l: Listener?) {
     @Synchronized open fun setPlaybackReaderFactory(factory: (Drive, Toc, Long) -> org.open2352.player.rip.secure.PlaybackReader) {
         check(readThread == null)
         playbackReaderFactory = factory
+    }
+
+    // Optional, memory-only grant. Never request or restore consent on a USB worker.
+    private var sessionRevision: (() -> Long?)? = null
+    internal fun setSessionProbe(revision: () -> Long?) {
+        check(connectionGeneration == 0L && !released && sessionRevision == null)
+        sessionRevision = revision
+    }
+
+    @Volatile private var idleSessionWorker: Thread? = null
+    internal val sessionProbeBusy: Boolean get() = idleSessionWorker != null
+
+    /** Called by the service under its reservation lock, never by a network worker.
+     * A stopped UI is not enough: reject even apparently idle playback threads until
+     * their ownership has ended. Reconnect/eject and release retain their barriers. */
+    internal fun requestIdleSession(expected: Toc, revision: Long,
+                                    complete: (org.open2352.player.scsi.SessionProof) -> Unit): Boolean = synchronized(ctrl) {
+        val d = drive ?: return false
+        val id = connectionGeneration
+        fun current() = !released && connectionGeneration == id && drive === d && toc === expected &&
+            speedSnapshot?.generation == id && state == STATE_READY && !playRequest
+        if (!current() || id <= 0 || revision <= 0 || sessionRevision?.invoke() != revision ||
+            sessionProbeBusy || readThread != null || audioThread != null || sinkConstructions.isNotEmpty() ||
+            discWatchThread != null || ejectThread?.isAlive == true || audioOwnershipFailure != null ||
+            !org.open2352.player.scsi.SessionInfo.candidate(expected.discSnapshot) ||
+            expected.hasSingleSessionProof(id, revision)) return false
+        val worker = Thread({
+            var proof = SessionProof.SKIPPED
+            var watchGeneration: Long? = null
+            var canPoll = true
+            try {
+                synchronized(connectionLifecycle) {
+                    if (!current()) return@Thread
+                    proof = try {
+                        d.probeSingleSession(expected.discSnapshot, ::current) { sessionRevision?.invoke() == revision }
+                    } catch (failure: ScsiException) {
+                        // A lost/unsafe backend is not a newly inserted disc.
+                        canPoll = failure.sessionInvalidation() == ScsiException.SessionInvalidation.MEDIA_REVALIDATION
+                        if (failure.fault == org.open2352.player.scsi.ScsiFault.CANCELLED)
+                            SessionProof.SKIPPED else SessionProof.STALE
+                    }
+                    synchronized(ctrl) {
+                        if (!current()) return@Thread
+                        if (proof == SessionProof.STALE) {
+                            invalidateMedia(d)
+                            if (canPoll) watchGeneration = connectionGeneration
+                        } else if (proof == SessionProof.SINGLE) bindSession(d, expected, id, revision)
+                    }
+                }
+            } finally {
+                synchronized(ctrl) {
+                    idleSessionWorker = null
+                    if (!released && drive === d && connectionGeneration == watchGeneration && toc == null &&
+                        discWatchThread == null && audioOwnershipFailure == null && connectionCleanupFailures.isEmpty()) {
+                        startDiscWatcher()
+                    }
+                    mainHandler.post {
+                        if (current() && sessionRevision?.invoke() == revision) complete(proof)
+                    }
+                }
+            }
+        }, "cd-session")
+        idleSessionWorker = worker
+        try { worker.start(); true } catch (_: RuntimeException) { idleSessionWorker = null; false }
+    }
+
+    /** Called off the UI thread after initialization, before TOC publication and
+     * outside ctrl. Only an independent format-1 read plus layout recheck is proof. */
+    private fun probeSession(d: Drive, t: Toc, identity: Long, current: () -> Boolean): Long? {
+        val authorized = sessionRevision ?: return null
+        if (identity <= 0 || !current()) return null
+        val revision = authorized()?.takeIf { it > 0 } ?: return null
+        val result = d.probeSingleSession(t.discSnapshot, current) { authorized() == revision }
+        if (!current()) return null
+        if (result == SessionProof.STALE) {
+            throw ScsiException("Disc layout changed during TOC acquisition", fault = org.open2352.player.scsi.ScsiFault.PROTOCOL)
+        }
+        return revision.takeIf { result == SessionProof.SINGLE && authorized() == revision }
+    }
+
+    /** The TOC may outlive its player. Do not let retained album data pin the USB backend. */
+    private fun bindSession(d: Drive, t: Toc, identity: Long, revision: Long?) {
+        if (revision == null || sessionRevision?.invoke() != revision) return
+        val owner = java.lang.ref.WeakReference(this)
+        val source = java.lang.ref.WeakReference(d)
+        t.bindSingleSession(identity, revision) {
+            val live = owner.get()
+            val original = source.get()
+            live != null && original != null && !live.released && live.connectionGeneration == identity &&
+                live.drive === original && live.toc === t && live.speedSnapshot?.generation == identity &&
+                live.sessionRevision?.invoke() == revision
+        }
     }
 
     @Volatile private var unverifiedPositionIdentity: Pair<Long, Int>? = null
@@ -241,8 +334,10 @@ open class CdPlayer(l: Listener?) {
                     }
                     // Outside initialization: speed-query UA must invalidate, not be acknowledged.
                     val speed = d.querySpeedSnapshot(identity)
+                    val proof = probeSession(d, t, identity, ::current)
                     synchronized(ctrl) {
                         if (!current()) return@Thread
+                        bindSession(d, t, identity, proof)
                         speedSnapshot = speed
                         transport = tr; drive = d; toc = t; installed = true
                         val lba = if (t.trackCount() > 0) t.getTrack(0).startLba else 0
@@ -509,7 +604,9 @@ open class CdPlayer(l: Listener?) {
         val reader = synchronized(ctrl) { readThread }
         val audio = synchronized(ctrl) { audioThread }
         val constructions = synchronized(ctrl) { sinkConstructions.toList() }
-        val connections = synchronized(ctrl) { (connectWorkers.toList() + listOfNotNull(ejectThread) + retirementParticipants).distinct() }
+        val connections = synchronized(ctrl) {
+            (connectWorkers.toList() + listOfNotNull(ejectThread, idleSessionWorker) + retirementParticipants).distinct()
+        }
         val cleanup = {
             val deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(1)
             for (construction in constructions) {
@@ -653,7 +750,7 @@ open class CdPlayer(l: Listener?) {
         val factory: () -> AudioSink
         val reservation: SinkConstruction
         synchronized(ctrl) {
-            if (released || audioOwnershipFailure != null) return false
+            if (released || audioOwnershipFailure != null || sessionProbeBusy) return false
             if (audioTrack != null) {
                 if (readThread == null) { readerStopping = false; readThread = Thread(readerRunnable, "cd-reader"); readThread!!.start() }
                 if (audioThread == null) { audioThread = Thread(audioRunnable, "cd-audio"); audioThread!!.start() }
@@ -1315,14 +1412,14 @@ open class CdPlayer(l: Listener?) {
     }
 
     private fun startDiscWatcher() {
-        val t = Thread({ discWatchLoop(Thread.currentThread()) }, "cd-discwatch")
+        val identity = connectionGeneration
+        val t = Thread({ discWatchLoop(Thread.currentThread(), identity) }, "cd-discwatch")
         synchronized(ctrl) { discWatchThread = t }
         t.start()
     }
     private fun stopDiscWatcher() { synchronized(ctrl) { discWatchThread = null } }
     private fun watchAlive(self: Thread): Boolean = synchronized(ctrl) { !released && discWatchThread === self }
-    private fun discWatchLoop(self: Thread) {
-        val identity = connectionGeneration
+    private fun discWatchLoop(self: Thread, identity: Long) {
         var insertionStage = "WAIT_READY"
         while (watchAlive(self) && connectionGeneration == identity) {
             val d = drive ?: return
@@ -1343,8 +1440,12 @@ open class CdPlayer(l: Listener?) {
                 }
                 insertionStage = "QUERY_SPEED"
                 val speed = d.querySpeedSnapshot(identity)
+                val proof = probeSession(d, t, identity) {
+                    watchAlive(self) && connectionGeneration == identity && drive === d
+                }
                 synchronized(ctrl) {
                     if (released || discWatchThread !== self || connectionGeneration != identity || drive !== d) return
+                    bindSession(d, t, identity, proof)
                     toc = t
                     speedSnapshot = speed
                     val lba = if (t.trackCount() > 0) t.getTrack(0).startLba else 0

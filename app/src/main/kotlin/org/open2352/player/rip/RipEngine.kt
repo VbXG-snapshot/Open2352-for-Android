@@ -9,6 +9,8 @@ import org.open2352.player.meta.AlbumMeta
 import org.open2352.player.meta.CoverImage
 import org.open2352.player.scsi.Drive
 import org.open2352.player.scsi.ScsiException
+import org.open2352.player.scsi.ScsiFault
+import org.open2352.player.scsi.SessionProof
 import org.open2352.player.scsi.Toc
 import java.io.File
 import java.io.FileOutputStream
@@ -56,6 +58,21 @@ open class RipEngine(drive: Drive?, toc: Toc?, private val meta: AlbumMeta?, out
     private var coverTree: Uri? = null
     private val commitGate = RipCommitGate()
     private var outputJob: RipOutputJob? = null
+    private var verificationStore: org.open2352.player.rip.verification.VerificationJobStore? = null
+    private var verificationOptions = ""
+    private var ctdbHandoff: org.open2352.player.rip.verification.ctdb.CtdbCaptureHandoff? = null
+
+    internal fun setCtdbHandoff(handoff: org.open2352.player.rip.verification.ctdb.CtdbCaptureHandoff?) {
+        check(!running)
+        ctdbHandoff = handoff
+    }
+
+    fun setVerificationCapture(store: org.open2352.player.rip.verification.VerificationJobStore, generation: Long,
+                               accurateRip: Boolean = true, ctdb: Boolean = true, offsetFrames: Int? = null) {
+        check(!running)
+        verificationStore = if (accurateRip || ctdb) store else null
+        verificationOptions = "generation=$generation;ar=$accurateRip;ctdb=$ctdb;offset=${offsetFrames ?: "unknown"}"
+    }
     private var secureReaderFactory: ((Int, Int) -> org.open2352.player.rip.secure.SecureTrackReader)? = null
     @Volatile private var activeSecureReader: org.open2352.player.rip.secure.SecureTrackReader? = null
     private val evidenceBegin = toc?.tracks?.minOf { it.startLba } ?: 0
@@ -91,6 +108,11 @@ open class RipEngine(drive: Drive?, toc: Toc?, private val meta: AlbumMeta?, out
             require(it.lba in track.startLba until track.endLba)
             observe(it.lba)
         }
+    }
+    private var sessionPreflight: (() -> SessionProof)? = null
+    internal fun setSessionPreflight(preflight: () -> SessionProof) {
+        check(!running)
+        sessionPreflight = preflight
     }
     private var securePreflight: (() -> org.open2352.player.rip.secure.TrackQualityReport?)? = null
     open fun setSecurePreflight(preflight: () -> org.open2352.player.rip.secure.TrackQualityReport?) {
@@ -169,7 +191,7 @@ open class RipEngine(drive: Drive?, toc: Toc?, private val meta: AlbumMeta?, out
         thread!!.start()
     }
 
-    /** Cancel without interrupting an in-flight USB operation. */
+    /** Cancel without interrupting an in-flight USB operation or suppressing its media evidence. */
     open fun cancel() {
         commitGate.cancel()
         cancelled = true
@@ -223,8 +245,46 @@ open class RipEngine(drive: Drive?, toc: Toc?, private val meta: AlbumMeta?, out
     private fun runRip() {
         var okCount = 0
         var failCount = 0
+        var capture: org.open2352.player.rip.verification.VerificationJobStore.Capture? = null
+        fun closeCapture() {
+            val current = capture ?: return
+            capture = null
+            try { current.close() } catch (e: Exception) { Log.w(TAG, "Verification cleanup deferred", e) }
+        }
+        // Optional storage failures must never enter the encoder or USB error path.
+        fun captureStep(action: () -> Unit) {
+            try { action() } catch (e: Exception) {
+                closeCapture()
+                if (!cancelled) {
+                    Log.w(TAG, "Verification capture stopped: ${e.javaClass.simpleName} at ${e.stackTrace.firstOrNull()}")
+                    warn("外部校验暂存不可用，继续原始抓轨")
+                }
+            }
+        }
         try {
             taskBudget?.reserveEvidence(evidenceWidth.toLong() * 4)
+            // The optional session check is independent of cache qualification. It
+            // belongs to this drive loan, including fast whole-disc captures.
+            sessionPreflight?.let { probe ->
+                if (commitGate.isCancelled()) return
+                val proof = try { probe() } catch (failure: ScsiException) {
+                    if (failure.invalidatesMediaSession() || failure.fault !in listOf(ScsiFault.CANCELLED, ScsiFault.COMMAND))
+                        mainHandler.post { listener.onMediaInvalidated() }
+                    if (failure.fault == ScsiFault.CANCELLED && commitGate.isCancelled()) return
+                    throw failure
+                }
+                if (proof == SessionProof.STALE) {
+                    mainHandler.post { listener.onMediaInvalidated() }
+                    if (!commitGate.isCancelled()) {
+                        failCount = trackFilter?.size ?: toc.trackCount()
+                        val result = RipJobResult(jobEvidence(true), false, cacheProbeResult)
+                        mainHandler.post { listener.onJobResult(result) }
+                        postAllDone(0, failCount)
+                    }
+                    return
+                }
+                if (commitGate.isCancelled()) return
+            }
             if (!commitGate.isCancelled() && (extractionMode == org.open2352.player.rip.secure.ExtractionMode.SafeLocalConsistency ||
                 (extractionMode == org.open2352.player.rip.secure.ExtractionMode.ComparisonUnverified && securePreflight != null))) {
                 // Safe mode requires both explicit preflight approval and a secure reader.
@@ -275,6 +335,19 @@ open class RipEngine(drive: Drive?, toc: Toc?, private val meta: AlbumMeta?, out
                 val t = toc.getTrack(i)
                 totalSectors += maxOf(0, t.endLba - t.startLba)
             }
+            verificationStore?.let { store -> captureStep {
+                // Only expire abandoned checkpoints here. Acquisition verifies PCM off the USB worker.
+                store.cleanup(cancellation = { commitGate.isCancelled() }, verifyPcm = false)
+                val audio = requireNotNull(toc.discSnapshot.layout).tracks.filter { it.audio }
+                check(secureReaderFactory != null)
+                val selected = picks.map { index ->
+                    val actual = toc.getTrack(index)
+                    audio[index].also { check(it.number == actual.number && it.beginLba == actual.startLba &&
+                        it.endLbaExclusive == actual.endLba) }
+                }
+                capture = store.begin(selected, cancellation = { commitGate.isCancelled() },
+                    otherVolumeBytes = (totalSectors + selected.maxOf { it.endLbaExclusive - it.beginLba }) * 2352L)
+            } }
             var doneSectors = 0L
             var lastProgressMs = 0L
             for (i in picks) {
@@ -302,9 +375,11 @@ open class RipEngine(drive: Drive?, toc: Toc?, private val meta: AlbumMeta?, out
                         }
                         if (cancelled) reader.cancel()
                         try {
+                            capture?.let { sink -> captureStep { sink.beginTrack(track.number) } }
                             var writtenSectors = 0L
                             val batches = org.open2352.player.rip.secure.WriterPcmBatches(track.startLba, track.endLba) { data ->
                                 writer!!.write(data)
+                                capture?.let { sink -> captureStep { sink.write(data) } }
                                 writtenSectors += data.size / 2352
                                 val now = System.currentTimeMillis()
                                 if (!cancelled && now - lastProgressMs >= PROGRESS_INTERVAL_MS) {
@@ -315,6 +390,9 @@ open class RipEngine(drive: Drive?, toc: Toc?, private val meta: AlbumMeta?, out
                                 }
                             }
                             val report = reader.extract(track.startLba, track.endLba, batches)
+                            // Invalidation belongs to the loan, not to presentation or job success.
+                            // Enqueue it before any cancellable callback or reader cleanup.
+                            if (report.termination in listOf(8, 10, 11, 17)) mainHandler.post { listener.onMediaInvalidated() }
                             trackReport = report
                             for (location in report.audioErrors.observedLbas)
                                 if (location in track.startLba until track.endLba) observe(location)
@@ -369,6 +447,11 @@ open class RipEngine(drive: Drive?, toc: Toc?, private val meta: AlbumMeta?, out
                 } finally {
                     writer?.abort()
                 }
+                capture?.let { sink -> captureStep {
+                    if (error != null || output == null || trackReport == null) sink.discardTrack()
+                    else sink.published(output.uri?.toString() ?: requireNotNull(output.legacyFile).absolutePath,
+                        "${trackReport.summary()};consistency=${trackReport.consistency};observed=${trackReport.audioErrors.observedLbas.size};corrected=${trackReport.audioErrors.correctedLbas.size}")
+                } }
                 doneSectors += trackSectors
                 if (error == null) {
                     trackReport?.audioErrors?.correctedLbas?.forEach {
@@ -396,7 +479,18 @@ open class RipEngine(drive: Drive?, toc: Toc?, private val meta: AlbumMeta?, out
                 if (trackReport?.termination in listOf(5, 6, 8, 10, 11, 13, 17)) break
             }
             completedSelection = !commitGate.isCancelled() && okCount + failCount == picks.size
-            val result = RipJobResult(jobEvidence(true), completedSelection, cacheProbeResult)
+            var verificationId: String? = null
+            if (completedSelection && okCount > 0) capture?.let { sink -> captureStep {
+                val layout = toc.discSnapshot.descriptors.joinToString("|") { "${it.number}:${it.adrControl}:${it.startLba}" }
+                // Publish the optional binding first; a failed sidecar leaves a valid offline checkpoint.
+                if (failCount == 0 && picks.size == toc.trackCount()) try {
+                    ctdbHandoff?.bind(sink, layout)
+                } catch (_: Exception) { Log.w(TAG, "CTDB direct binding unavailable; keeping offline capture") }
+                verificationId = sink.commit("v=1;$verificationOptions;mode=${extractionMode.name};" +
+                    "policy=${publicationPolicy.name};source=original;failed=$failCount;layout=$layout")
+            } }
+            closeCapture()
+            val result = RipJobResult(jobEvidence(true), completedSelection, cacheProbeResult, verificationId)
             mainHandler.post { listener.onJobResult(result) }
             postAllDone(okCount, failCount)
         } catch (t: Throwable) {
@@ -410,6 +504,7 @@ open class RipEngine(drive: Drive?, toc: Toc?, private val meta: AlbumMeta?, out
             mainHandler.post { listener.onJobResult(failedResult) }
             postAllDone(okCount, failCount)
         } finally {
+            closeCapture()
             taskBudget?.workerFinished()
             try { outputJob?.close() } catch (t: Throwable) {
                 Log.e(TAG, "Owned output cleanup deferred", t)

@@ -3,6 +3,9 @@
     <!-- 暗色为基准主题；亮色覆写同一组槽位。手动切换在 MainActivity 里 setTheme -->
     <style name="Theme.Open2352" parent="android:Theme.Material.NoActionBar">
         <item name="android:windowBackground">@color/c_bg_dark</item>
+        <item name="android:colorAccent">@color/c_action_dark</item>
+        <item name="android:colorControlActivated">@color/c_action_dark</item>
+        <item name="android:alertDialogTheme">@style/Open2352AlertDark</item>
         <item name="android:colorControlHighlight">#33FFFFFF</item>
         <item name="cBg">@color/c_bg_dark</item>
         <item name="cSurface">@color/c_surface_dark</item>
@@ -19,6 +22,9 @@
 
     <style name="Theme.Open2352.Light">
         <item name="android:windowBackground">@color/c_bg_light</item>
+        <item name="android:colorAccent">@color/c_action_light</item>
+        <item name="android:colorControlActivated">@color/c_action_light</item>
+        <item name="android:alertDialogTheme">@style/Open2352AlertLight</item>
         <item name="android:colorControlHighlight">#33000000</item>
         <item name="cBg">@color/c_bg_light</item>
         <item name="cSurface">@color/c_surface_light</item>
@@ -31,5 +37,12 @@
         <item name="cScroll">@color/c_scroll_light</item>
         <item name="cGesture">@color/c_gesture_light</item>
         <item name="cWell">@color/c_well_light</item>
+    </style>
+
+    <style name="Open2352AlertDark" parent="@android:style/Theme.Material.Dialog.Alert">
+        <item name="android:colorAccent">@color/c_action_dark</item>
+    </style>
+    <style name="Open2352AlertLight" parent="@android:style/Theme.Material.Light.Dialog.Alert">
+        <item name="android:colorAccent">@color/c_action_light</item>
     </style>
 </resources>

@@ -630,10 +630,14 @@ class CdPlayerTest {
         val type = Class.forName("org.open2352.player.rip.secure.PlaybackReader")
         val calls = Collections.synchronizedList(mutableListOf<Int>())
         val reader = Proxy.newProxyInstance(type.classLoader, arrayOf(type)) { _, method, args ->
-            if (method.name == "read") {
-                calls.add(args!![0] as Int)
-                ByteArray((args[1] as Int) * 2352)
-            } else null
+            when (method.name) {
+                "getPositionUnverified" -> false
+                "read" -> {
+                    calls.add(args!![0] as Int)
+                    ByteArray((args[1] as Int) * 2352)
+                }
+                else -> null
+            }
         }
         val factory: (Drive, Toc, Long) -> Any = { _, _, _ -> reader }
         p.javaClass.getMethod("setPlaybackReaderFactory", kotlin.jvm.functions.Function3::class.java).invoke(p, factory)
@@ -753,6 +757,7 @@ class CdPlayerTest {
         val reader = Proxy.newProxyInstance(type!!.classLoader, arrayOf(type)) { _, method, args ->
             calls.add(method.name)
             when (method.name) {
+                "getPositionUnverified" -> false
                 "read" -> ByteArray((args!![1] as Int) * 2352) { i -> ((args[0] as Int) + i).toByte() }
                 else -> null
             }
@@ -1841,10 +1846,19 @@ class CdPlayerTest {
         ConnectBoundary.opened = 0; ConnectBoundary.closed.clear()
         val blocked = gate(); ConnectBoundary.connectGate = blocked
         p.connect(null, null); blocked.await()
-        p.release()
-        assertTrue(ConnectBoundary.closed.isEmpty())
-        blocked.proceed.countDown()
-        until { ConnectBoundary.closed.size == 1 }
+        // cd-connect closes the unpublished transport before cd-release publishes IDLE.
+        // Hold final cleanup so observing the close cannot accidentally imply retirement.
+        val publication = get("audioPublication") as java.util.concurrent.locks.ReentrantLock
+        publication.lock()
+        try {
+            p.release()
+            assertTrue(ConnectBoundary.closed.isEmpty())
+            blocked.proceed.countDown()
+            until { ConnectBoundary.closed.size == 1 }
+            assertEquals(1L, retirementLatch(p).count)
+        } finally { publication.unlock() }
+        assertTrue("Release must finish", retirementLatch(p).await(5, TimeUnit.SECONDS))
+        assertEquals(listOf(1), ConnectBoundary.closed)
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         assertFalse(events.values.contains("toc:1")); assertFalse(events.values.contains("state:3"))
         assertEquals(CdPlayer.STATE_IDLE, p.state)

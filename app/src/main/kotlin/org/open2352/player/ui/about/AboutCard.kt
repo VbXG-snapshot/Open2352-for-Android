@@ -26,7 +26,7 @@ class AboutCard(
     private var openedAt = 0L
     private var pendingRestore: android.os.Bundle? = null
     private var restoreAnchor: View? = null
-    private var accent = context.resources.getColor(R.color.c_accent)
+    private var accent = ThemeUtils.themeColor(context, android.R.attr.colorAccent)
     private var themeMenu: org.open2352.player.ui.overlay.SelectorMenu? = null
 
     init {
@@ -63,8 +63,9 @@ class AboutCard(
         back.setTextColor(color)
     }
 
-    fun bindSettings(button: View, onThemeSelected: (String) -> Unit) {
+    fun bindSettings(button: View, onVerificationHistory: () -> Unit = {}, onThemeSelected: (String) -> Unit) {
         button.setOnClickListener { open(it) }
+        card.findViewById<View>(R.id.settings_verification_history).setOnClickListener { onVerificationHistory() }
         val modes = listOf(ThemeUtils.MODE_LIGHT, ThemeUtils.MODE_DARK, ThemeUtils.MODE_AUTO)
         val labels = listOf(R.string.toast_theme_light, R.string.toast_theme_dark, R.string.toast_theme_auto)
             .map(context::getString)

@@ -63,6 +63,23 @@ class SettingsThemeColorsTest {
         fun settle() { Shadows.shadowOf(Looper.getMainLooper()).idleFor(Duration.ofMillis(300)) }
         fun open() { selector.performClick(); layout(); settle() }
     }
+    @Test @Config(sdk = [21, 22, 27, 37])
+    fun buttonsAndPlatformDialogsUseNeutralThemeColors() {
+        for (light in listOf(true, false)) {
+            val f = Fixture(light)
+            val expected = if (light) 0xff34383f.toInt() else 0xffd7d9dd.toInt()
+            assertEquals(expected, f.card.findViewById<TextView>(R.id.settings_verification_history).currentTextColor)
+            assertEquals(expected, ThemeUtils.themeColor(f.context, android.R.attr.colorControlActivated))
+            val rip = LayoutInflater.from(f.context).inflate(R.layout.dialog_rip, f.root, false)
+            for (id in listOf(R.id.rip_back, R.id.rip_apply, R.id.rip_confirm, R.id.rip_verification_history)) {
+                assertEquals(expected, rip.findViewById<TextView>(id).currentTextColor)
+            }
+            val dialog = android.app.AlertDialog.Builder(f.context).setMessage("校验")
+                .setPositiveButton(android.R.string.ok, null).setNegativeButton(android.R.string.cancel, null).create()
+            assertEquals(expected, ThemeUtils.themeColor(dialog.context, android.R.attr.colorAccent))
+        }
+    }
+
     private fun pixels(drawable: Drawable): List<Int> {
         val bitmap = Bitmap.createBitmap(240, 48, Bitmap.Config.ARGB_8888)
         drawable.setBounds(0, 0, 240, 48)

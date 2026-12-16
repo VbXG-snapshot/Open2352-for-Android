@@ -124,7 +124,7 @@ open class Drive @JvmOverloads constructor(
             SpeedSetResult.Accepted
         } catch (error: ScsiException) {
             if (speedQueryTerminal(error)) throw error
-            if (speedUnsupported(error)) SpeedSetResult.Unsupported(error) else SpeedSetResult.Failed(error)
+            if (commandUnsupported(error)) SpeedSetResult.Unsupported(error) else SpeedSetResult.Failed(error)
         }
     }
 
@@ -145,7 +145,7 @@ open class Drive @JvmOverloads constructor(
             execWithRetry(name, cdb, null, length, TIMEOUT_CMD_MS)
         } catch (error: ScsiException) {
             if (speedQueryTerminal(error)) throw error
-            unknown = if (speedUnsupported(error)) SpeedUnknownReason.UNSUPPORTED else SpeedUnknownReason.QUERY_FAILED
+            unknown = if (commandUnsupported(error)) SpeedUnknownReason.UNSUPPORTED else SpeedUnknownReason.QUERY_FAILED
             null
         }
         val mode10 = query("MODE SENSE(10)", byteArrayOf(0x5a,8,0x2a,0,0,0,0,2,0,0), 512)
@@ -167,7 +167,7 @@ open class Drive @JvmOverloads constructor(
             ranges ?: emptyList(), unknown)
     }
 
-    private fun speedUnsupported(error: ScsiException): Boolean = error.fault == ScsiFault.COMMAND &&
+    private fun commandUnsupported(error: ScsiException): Boolean = error.fault == ScsiFault.COMMAND &&
         error.senseKey() == 5 && error.asc() in listOf(0x20, 0x24) && error.ascq() >= 0
 
     private fun speedQueryTerminal(error: ScsiException): Boolean = error.invalidatesMediaSession() ||
@@ -183,6 +183,39 @@ open class Drive @JvmOverloads constructor(
         val resp = execWithRetry("READ TOC", cdb, null, 0x0324, TIMEOUT_TOC_MS)
             ?: throw ScsiException("READ TOC 无数据")
         return Toc.parse(resp)
+    }
+
+    /** Exclusive TOC acquisition or borrowed preflight only. Two reads at most,
+     * one shared budget. Never acknowledge unit attention against an installed TOC. */
+    @Throws(ScsiException::class)
+    internal fun probeSingleSession(snapshot: org.open2352.player.rip.verification.DiscSnapshot,
+                                    current: () -> Boolean, permitted: () -> Boolean): SessionProof {
+        if (initializing || !SessionInfo.candidate(snapshot)) return SessionProof.SKIPPED
+        val deadline = nanoTime() + 3_000_000_000L
+        for (format in 1 downTo 0) {
+            val length = if (format == 1) 12 else 804
+            val cdb = byteArrayOf(0x43, 0, format.toByte(), 0, 0, 0, 0, (length ushr 8).toByte(), length.toByte(), 0)
+            checkCancelled(null)
+            if (!current()) return SessionProof.STALE
+            if (!permitted()) return SessionProof.SKIPPED
+            val remaining = (deadline - nanoTime()) / 1_000_000L
+            if (remaining < 1000L) return SessionProof.SKIPPED // Do not start BOT on a residual budget.
+            val data = try {
+                transport!!.execute(cdb, null, length, remaining.toInt())
+            } catch (failure: ScsiException) {
+                if (failure.invalidatesMediaSession() || failure.fault != ScsiFault.COMMAND) throw failure
+                if (!current()) return SessionProof.STALE
+                return if (commandUnsupported(failure)) SessionProof.UNSUPPORTED else SessionProof.FAILED
+            }
+            // A completed read can disprove the installed TOC even if cancellation
+            // arrived during USB. Never let a cancelled UI hide that contradiction.
+            val proof = if (format == 1) SessionInfo.parse(data, snapshot) else SessionInfo.matches(data, snapshot)
+            if (proof == SessionProof.STALE || !current()) return SessionProof.STALE
+            checkCancelled(null)
+            if (proof != SessionProof.SINGLE) return proof
+            if (!permitted() || nanoTime() >= deadline) return SessionProof.SKIPPED
+        }
+        return SessionProof.SINGLE
     }
 
     /** Called only by the exclusive playback worker after a broken BOT operation. */

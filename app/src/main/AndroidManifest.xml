@@ -19,6 +19,7 @@
         android:maxSdkVersion="28" />
 
     <application
+        android:name=".rip.verification.jobs.VerificationApplication"
         android:enableOnBackInvokedCallback="true"
         android:label="@string/app_name"
         android:icon="@mipmap/ic_launcher"
@@ -41,6 +42,11 @@
                 android:name="android.hardware.usb.action.USB_DEVICE_ATTACHED"
                 android:resource="@xml/device_filter" />
         </activity>
+
+        <service
+            android:name=".rip.verification.jobs.VerificationJobService"
+            android:permission="android.permission.BIND_JOB_SERVICE"
+            android:exported="true" />
 
         <service
             android:name=".ui.PlayerService"

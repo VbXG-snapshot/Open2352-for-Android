@@ -392,12 +392,10 @@ class PlaybackComponentsTest : MainActivityFixture() {
                 View.MeasureSpec.makeMeasureSpec(900, View.MeasureSpec.EXACTLY))
             root.layout(0, 0, 600, 900)
         }
-        val listeners = org.robolectric.util.ReflectionHelpers.getField<Any>(root.viewTreeObserver, "mOnPreDrawListeners")
-        val data = org.robolectric.util.ReflectionHelpers.getField<ArrayList<android.view.ViewTreeObserver.OnPreDrawListener>>(listeners, "mData")
-        val listener = data.single()
-        // Exercise the real retained binding gate, not the former pre-draw sizing implementation.
+        // dispatchOnPreDraw returns true if any listener cancels the frame.
+        fun canDrawFrame() = !root.viewTreeObserver.dispatchOnPreDraw()
         layoutFrame()
-        assertFalse("Retained content must not draw before playback reconnects", listener.onPreDraw())
+        assertFalse("Retained content must not draw before playback reconnects", canDrawFrame())
         bind()
         layoutFrame()
         val expected = (600 - ThemeUtils.dp(activity, 32f)) * 2 / 3
@@ -411,12 +409,12 @@ class PlaybackComponentsTest : MainActivityFixture() {
         }
         assertSleeveReady()
         assertTrue("Bound content with measured geometry must draw on its first ready frame",
-            listener.onPreDraw())
+            canDrawFrame())
         repeat(3) {
             layoutFrame()
             assertSleeveReady()
             assertFalse("Repeated layout must converge without another sizing frame", root.isLayoutRequested)
-            assertTrue(listener.onPreDraw())
+            assertTrue(canDrawFrame())
         }
         assertEquals("Retained", text(R.id.app_title))
         assertEquals(2, list().adapter.count)

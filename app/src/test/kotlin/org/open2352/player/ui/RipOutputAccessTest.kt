@@ -8,6 +8,8 @@ import android.os.Environment
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
+import org.open2352.player.BuildConfig
+import org.open2352.player.rip.StorageProviderFixture
 import org.open2352.player.ui.album.DiscAlbumSession
 import org.open2352.player.ui.ripping.RipOutputAccess
 import org.robolectric.*
@@ -33,17 +35,24 @@ class RipOutputAccessTest {
         assertNull(first.legacyDirectory); first.close(); second.close()
     }
 
+    // The provider assigns owner and display name to the inserted audio row; neither
+    // is inferred from an orphaned URI when a new allocator discovers it.
+    private fun StorageProviderFixture.audio(album: String, name: String, pending: Int = 1,
+                                             owner: String? = BuildConfig.APPLICATION_ID) =
+        insert(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
+            put("relative_path", "Music/Open2352/$album/"); put("_display_name", name)
+            put("is_pending", pending); put("owner_package_name", owner)
+        })
+
+    @Config(sdk = [29, 30, 37])
     @Test fun recoveryDeletesOnlyJournaledPendingAndOwnStagingNotCommittedOrActive() {
         val (media, _) = org.open2352.player.rip.StorageProviderFixture.register()
         val f = Fixture()
         val root = File(f.context.filesDir, "rip-staging").apply { mkdirs() }
         val orphan = File(root, "owned-orphan").apply { mkdirs() }
-        val pending = media.insert(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
-            put("is_pending", 1); put("relative_path", "Music/Open2352/Orphan/")
-        })
-        val committed = media.insert(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
-            put("is_pending", 0); put("relative_path", "Music/Open2352/Saved/")
-        })
+        File(orphan, ".album").writeText("Orphan")
+        val pending = media.audio("Orphan", "unpublished.wav")
+        val committed = media.audio("Saved", "saved.wav", pending = 0)
         File(orphan, ".pending").writeText("$pending\n$committed")
         val active = f.access.allocateJob("Active recovery")!!
         File(active.stagingDirectory, "in-use").writeText("keep")
@@ -53,21 +62,34 @@ class RipOutputAccessTest {
         active.close(); next.close()
     }
 
+    @Config(sdk = [29, 30, 37])
+    @Test fun recoveryRefusesUnreservedUrisAndUnknownOrForeignOwners() {
+        val (media, _) = StorageProviderFixture.register()
+        val f = Fixture()
+        val root = File(f.context.filesDir, "rip-staging").apply { mkdirs() }
+        val unreserved = media.audio("Unreserved", "original.wav")
+        val stale = File(root, "stale").apply { mkdir() }
+        File(stale, ".pending").writeText(unreserved.toString())
+        val orphan = File(root, "unproven").apply { mkdir() }
+        File(orphan, ".album").writeText("Reserved")
+        val unknown = media.audio("Reserved", "unknown.wav", owner = null)
+        val foreign = media.audio("Reserved", "foreign.wav", owner = "org.example.other")
+        File(orphan, ".pending").writeText("$unknown\n$foreign")
+        f.access.allocateJob("After orphan")!!.close()
+        assertTrue(media.deleted.isEmpty())
+        assertEquals(setOf(unreserved, unknown, foreign), media.entries.keys)
+        assertTrue(media.entries.values.all { it.getAsInteger("is_pending") == 1 })
+    }
+
     @Test fun recoveryFindsInsertBeforeUriJournalWithoutDeletingCommittedAlbumAudio() {
         val (media, _) = org.open2352.player.rip.StorageProviderFixture.register()
         val f = Fixture()
         val root = File(f.context.filesDir, "rip-staging").apply { mkdirs() }
         val orphan = File(root, "insert-crash").apply { mkdirs() }
         File(orphan, ".album").writeText("Crash album")
-        val pending = media.insert(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
-            put("is_pending", 1); put("relative_path", "Music/Open2352/Crash album/")
-        })
-        val saved = media.insert(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
-            put("is_pending", 0); put("relative_path", "Music/Open2352/Crash album/")
-        })
-        val unrelated = media.insert(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
-            put("is_pending", 1); put("relative_path", "Music/Open2352/Other album/")
-        })
+        val pending = media.audio("Crash album", "unfinished.wav")
+        val saved = media.audio("Crash album", "saved.wav", pending = 0)
+        val unrelated = media.audio("Other album", "unrelated.wav")
         val next = f.access.allocateJob("After crash")!!
         assertEquals(listOf(pending), media.deleted)
         assertTrue(media.entries.containsKey(saved)); assertTrue(media.entries.containsKey(unrelated))
@@ -85,12 +107,8 @@ class RipOutputAccessTest {
         val active = f.access.allocateJob("Unresolved album")!!
         assertEquals("Unresolved album_1", active.albumIdentifier)
         assertTrue(orphan.exists())
-        val current = media.insert(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
-            put("is_pending", 1); put("relative_path", active.relativePath)
-        })
-        val owned = media.insert(android.provider.MediaStore.Audio.Media.EXTERNAL_CONTENT_URI, ContentValues().apply {
-            put("is_pending", 1); put("relative_path", "Music/Open2352/Unresolved album/")
-        })
+        val current = media.audio(active.albumIdentifier, "live.wav")
+        val owned = media.audio("Unresolved album", "abandoned.wav")
         media.rejectRecovery = false
         val later = f.access.allocateJob("Later recovery")!!
         assertEquals(listOf(owned), media.deleted)

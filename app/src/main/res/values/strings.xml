@@ -105,6 +105,18 @@
     <string name="rip_audio_errors_fmt">发现 %1$d 处错误，已纠错 %2$d/%1$d 处</string>
     <string name="rip_recovering">正在恢复疑点读取…</string>
     <string name="rip_spin_mode">校验方式</string>
+    <string name="rip_verification">外部校验（本地计算）</string>
+    <string name="rip_accuraterip">AccurateRip</string>
+    <string name="rip_ctdb">CTDB</string>
+    <string name="rip_ctdb_direct">CTDB 自动联网校验</string>
+    <string name="rip_ctdb_direct_consent">开启后，当前光盘及以后每次插入的光盘，即使只听歌，也会自动向 CTDB 发送光盘布局（TOC）和客户端标识进行查询。服务可见你的 IP。\n\n同时开启本地校验和 CTDB，抓轨时会在本机暂存音频用于校验，占用存储空间。不上传音频、不提交记录。下载恢复数据仍需逐次确认。\n\n应用设置或开始抓轨后生效，可随时关闭并恢复此前的本地选择。</string>
+    <string name="rip_ctdb_direct_agree">同意并联动本地校验</string>
+    <string name="rip_ctdb_direct_privacy">自动联网默认关闭。开启后即使只听歌，插盘也会向 CTDB 发送光盘布局和客户端标识，服务可见你的 IP。抓轨时在本机暂存音频，不上传音频、不提交记录。关闭后恢复此前的本地选择。专辑信息查询独立于此设置。</string>
+    <string name="rip_offset">光驱偏移（立体声采样帧）</string>
+    <string name="rip_offset_hint">未知请留空，正值向后取样</string>
+    <string name="rip_offset_error">请输入有效的有符号整数，未知请留空</string>
+    <string name="rip_verification_privacy">校验仅在本地进行，联网查询未获准。不上传音频或摘要，不提交数据库记录。没有参考数据时无法比对。专辑信息查询独立于此设置。</string>
+    <string name="rip_verification_history">查看本地校验记录</string>
     <string name="rip_blocked_cache">安全抓轨未开始：缓存未评估</string>
     <string name="rip_mode_safe">本地多轮校验与恢复</string>
     <string name="rip_mode_safe_detail">本地多轮校验与恢复</string>
@@ -160,7 +172,7 @@
     <string name="about_maintainer">维护者</string>
     <string name="about_back">返回</string>
     <string name="about_license_prose">Open2352 以 Apache 许可证 2.0 版发布。你可以在遵守该许可证的前提下使用、修改和再分发。\n\n法律文本为英文，全文如下。</string>
-    <string name="about_privacy_prose">Open2352 在本机读取光盘、播放和抓轨。\n\n不建立账号，不上传曲目、封面或抓轨文件，也不做广告和使用统计。\n\n亮色、暗色或跟随系统的选择记在这台设备上。</string>
+    <string name="about_privacy_prose">Open2352 在本机读取光盘、播放和抓轨。\n\n查询专辑信息和封面时会访问元数据服务。开启本地校验后，音频在应用私有目录暂存，保留期限为 24 小时，到期由后台任务清理；本地最多保留 50 份校验报告。当前版本不向校验数据库发送音频或摘要，不提交记录，不建立账号，也不做广告和使用统计。\n\n亮色、暗色或跟随系统的选择记在这台设备上。</string>
     <string name="about_source_url" translatable="false">https://github.com/VbXG-snapshot/Open2352-for-Android</string>
     <string name="about_maintainer_name" translatable="false">VbXG</string>
     <string name="about_third_meta">Roboto：SIL OFL 1.1，The Roboto Project Authors。\nRoboto Condensed：Apache-2.0，Google。\n思源黑体 Source Han Sans：SIL OFL 1.1，Adobe。\n\n第三方字体保留各自的许可证，不改为本项目的 Apache-2.0；本项目代码的 Apache-2.0 许可不受影响。字体版权声明与许可证全文如下。\n\n专辑与曲名数据来自 gnudb.org 与 MusicBrainz，封面来自 Cover Art Archive；相关数据与图片遵循各自的授权，不包含在本项目的 Apache-2.0 授权中。</string>
@@ -180,6 +192,7 @@
     <string name="cover_folder_invalid">请选择内部存储的 Music/Open2352 文件夹</string>
     <string name="cover_folder_cancelled">未授权文件夹，尚未开始抓轨</string>
     <string name="rip_mode_comparison">多轮读取校验</string>
+    <string name="rip_mode_comparison_detail">多遍比较（缓存独立性未验证）</string>
     <string name="rip_quality_comparison_fmt">多遍比较一致（%1$d 次读取）；缓存独立性未验证，不代表安全验证</string>
     <string name="resident_expand">Expand panel</string>
     <string name="resident_collapse">Collapse panel</string>

@@ -25,6 +25,12 @@ class CoverColorTest {
         assertNull(CoverColor.pick(solid(Color.rgb(8, 0, 0))))
         assertNull(CoverColor.pick(solid(Color.rgb(250, 250, 250))))
     }
+    @Test fun greenMintAndTealCoversUseNeutralPlayFallbackButKeepBlue() {
+        for (color in listOf(Color.GREEN, 0xff50d2a7.toInt(), 0xff009688.toInt(), 0xff80cbc4.toInt())) {
+            assertNull(CoverColor.pick(solid(color)))
+        }
+        assertNotNull(CoverColor.pick(solid(Color.BLUE)))
+    }
     @Test fun pureRedUsesTheFirstBucketAndExactPlayAndInk() {
         val cover = solid(Color.RED)
         val result = CoverColor.pick(cover)

@@ -30,7 +30,7 @@ open class PlayerService : Service(), CdPlayer.Listener {
     private lateinit var notificationManager: NotificationManager
     private var foreground = false
     private var foregroundNotificationId: Int? = null
-    private var destroyed = false
+    @Volatile private var destroyed = false
     @Volatile private var generation = 0
     private var borrowedPlayer: CdPlayer? = null
     private var borrowedDrive: org.open2352.player.scsi.Drive? = null
@@ -98,7 +98,7 @@ open class PlayerService : Service(), CdPlayer.Listener {
         }
         override fun previous() { val p = engine() ?: return; if (preparePlayback(false)) p.prev() }
         override fun seekTo(seconds: Int) { engine()?.seekTo(seconds) }
-        override fun stop() { engine()?.pause() }
+        override fun stop() { ripCoordinator?.cancelDeferredStart(); engine()?.pause() }
     }
 
     open fun setNowPlaying(meta: org.open2352.player.ui.media.NowPlayingMeta?) {
@@ -121,7 +121,22 @@ open class PlayerService : Service(), CdPlayer.Listener {
             p?.positionSeconds ?: 0, ripping)
     }
     open val ripDriveOccupied: Boolean get() = synchronized(this) { borrowedDrive != null || ripForegroundDrive != null }
-    open fun ownRip(coordinator: org.open2352.player.ui.ripping.RipCoordinator) { ripCoordinator = coordinator }
+    open fun ownRip(coordinator: org.open2352.player.ui.ripping.RipCoordinator) {
+        if (ripCoordinator !== coordinator) ripCoordinator?.ctdbMediaChanged(null)
+        ripCoordinator = coordinator
+        coordinator.attachSessionOwner(this)
+    }
+
+    /** Admission shares the same monitor as rip loans; the engine owns every USB call. */
+    @Synchronized internal open fun requestIdleSession(coordinator: org.open2352.player.ui.ripping.RipCoordinator,
+        toc: Toc, revision: Long, complete: (org.open2352.player.scsi.SessionProof) -> Unit): Boolean {
+        val current = player ?: return false
+        if (destroyed || ripCoordinator !== coordinator || borrowedPlayer != null || ripForegroundDrive != null ||
+            current.toc !== toc || current.state != CdPlayer.STATE_READY) return false
+        return current.requestIdleSession(toc, revision) { proof ->
+            if (!destroyed && player === current && ripCoordinator === coordinator) complete(proof)
+        }
+    }
     private val detachReceiver = object : android.content.BroadcastReceiver() {
         override fun onReceive(context: Context?, intent: Intent?) {
             val device = intent?.getParcelableExtra<UsbDevice>(UsbManager.EXTRA_DEVICE) ?: return
@@ -140,7 +155,7 @@ open class PlayerService : Service(), CdPlayer.Listener {
     /** Caller must hold this service's monitor. */
     private fun prepareRipLocked(drive: org.open2352.player.scsi.Drive, visible: Boolean): Boolean {
         if (destroyed || !visible || borrowedDrive != null || ripForegroundDrive != null || player?.drive !== drive ||
-            player?.state != CdPlayer.STATE_READY) return false
+            player?.state != CdPlayer.STATE_READY || player?.sessionProbeBusy == true) return false
         val device = connectedDevice ?: return false
         val usb = getSystemService(Context.USB_SERVICE) as UsbManager
         try {
@@ -235,7 +250,7 @@ open class PlayerService : Service(), CdPlayer.Listener {
     /** Called only by a visible/user-driven playback command, before AudioTrack work. */
     open fun preparePlayback(visible: Boolean): Boolean {
         val current = player ?: return false
-        if (destroyed || borrowedPlayer != null || ripForegroundDrive != null || (!visible && !foreground) ||
+        if (destroyed || borrowedPlayer != null || ripForegroundDrive != null || current.sessionProbeBusy || (!visible && !foreground) ||
             current.state !in intArrayOf(CdPlayer.STATE_READY, CdPlayer.STATE_PLAYING, CdPlayer.STATE_PAUSED)) return false
         val intent = Intent(this, PlayerService::class.java).setAction(ACTION_PLAYBACK)
         try {
@@ -357,6 +372,14 @@ open class PlayerService : Service(), CdPlayer.Listener {
             }
         }
         val replacement = CdPlayer(callbacks)
+        val consent = org.open2352.player.rip.verification.ctdb.CtdbDirectConsent.shared(this)
+        if (consent.enabled) {
+            // Restore on the consent executor, never in a drive command or a playback handoff.
+            consent.io.execute { consent.restore() }
+            replacement.setSessionProbe {
+                if (destroyed || generation != identity) null else consent.access()?.revision
+            }
+        }
         replacement.setPlaybackReaderFactory { drive, toc, mediaGeneration ->
             org.open2352.player.rip.secure.NativePlaybackReader(drive, toc, mediaGeneration) {
                 if (replacement.drive === drive && replacement.toc === toc)
@@ -416,6 +439,9 @@ open class PlayerService : Service(), CdPlayer.Listener {
 
     // CdPlayer.Listener：更新通知并转发给界面。
     override fun onState(state: Int) {
+        // The service remains the observer during a configuration gap. A detached
+        // Activity must not keep a pre-rip subscription alive after eject.
+        if (state == CdPlayer.STATE_NO_DISC) ripCoordinator?.ctdbMediaChanged(null)
         if (state != CdPlayer.STATE_PLAYING && state != CdPlayer.STATE_PAUSED) demote()
         syncMedia()
         updateNotification(stateText(state))
@@ -424,6 +450,7 @@ open class PlayerService : Service(), CdPlayer.Listener {
     }
 
     override fun onTrackList(toc: Toc?) {
+        if (toc == null) ripCoordinator?.ctdbMediaChanged(null)
         // Any TOC change (removal or new disc) invalidates the previous disc's titles/cover;
         // the UI republishes its own meta after receiving this event.
         media?.setMeta(null)

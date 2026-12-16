@@ -22,6 +22,7 @@ open class PlayPauseButton @JvmOverloads constructor(context: Context, attrs: At
     private val rect = RectF()
     private var playColor = resources.getColor(R.color.c_play_default)
     private var inkColor = resources.getColor(R.color.c_play_ink_default)
+    private val ripColor = ThemeUtils.themeColor(context, android.R.attr.colorAccent)
     private var holdBg = resources.getColor(R.color.c_hold_bg)
     private var holdFg = resources.getColor(R.color.c_hold_fg)
     private var iconColor = 0xFF000000.toInt()
@@ -160,7 +161,11 @@ open class PlayPauseButton @JvmOverloads constructor(context: Context, attrs: At
         val w = width
         val h = height
         rect.set(0f, 0f, w.toFloat(), h.toFloat())
-        paint.color = if (hold) holdBg else playColor
+        paint.color = when {
+            hold -> holdBg
+            ripMode -> ripColor
+            else -> playColor
+        }
         canvas.drawRoundRect(rect, h / 2f, h / 2f, paint)
         if (labelAlpha > 0.001f) {
             // Inflation precedes Fonts.init; resolve the cached face when it is actually drawn.

@@ -35,6 +35,8 @@ class ScreenAppearance(
     private val play: PlayPauseButton
 ) {
     val placeholders = PlaceholderCovers()
+    val controls = AccentColors(ThemeUtils.themeColor(context, android.R.attr.colorAccent),
+        ThemeUtils.themeColor(context, R.attr.cBg))
     var colors = defaultColors()
         private set
 

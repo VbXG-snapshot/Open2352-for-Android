@@ -1,7 +1,12 @@
 package org.open2352.player.scsi
 
+import org.open2352.player.rip.verification.DiscSnapshot
+import org.open2352.player.rip.verification.TocDescriptor
+
 /** READ TOC format 0, MSF=0 response, preserving descriptor order and boundaries. */
-open class Toc private constructor(@JvmField val tracks: MutableList<Track>) {
+open class Toc private constructor(@JvmField val tracks: MutableList<Track>, val discSnapshot: DiscSnapshot) {
+    // A legacy audio-only list cannot establish a trusted physical disc layout.
+    private constructor(tracks: MutableList<Track>) : this(tracks, DiscSnapshot(0, 0, false, emptyList()))
     open class Track(
         @JvmField val number: Int,
         @JvmField val startLba: Int,
@@ -14,6 +19,21 @@ open class Toc private constructor(@JvmField val tracks: MutableList<Track>) {
     @JvmField var firstTrack: Int = 0
     @JvmField var lastTrack: Int = 0
     @JvmField var leadOutLba: Int = 0
+
+    // Set only by an exclusive acquisition worker before publication. Parsing a
+    // format-0 response, even identical bytes, never manufactures this evidence.
+    private class SessionBinding(val generation: Long, val revision: Long, val current: () -> Boolean)
+    @Volatile private var sessionBinding: SessionBinding? = null
+
+    internal fun bindSingleSession(generation: Long, revision: Long, current: () -> Boolean) {
+        require(generation > 0 && revision > 0)
+        sessionBinding = SessionBinding(generation, revision, current)
+    }
+
+    internal fun hasSingleSessionProof(generation: Long?, revision: Long): Boolean {
+        val binding = sessionBinding ?: return false
+        return binding.generation == generation && binding.revision == revision && binding.current()
+    }
 
     open fun trackCount(): Int = tracks.size
     open fun getTrack(index: Int): Track = tracks[index]
@@ -28,28 +48,23 @@ open class Toc private constructor(@JvmField val tracks: MutableList<Track>) {
             val dataLen = ((response[0].toInt() and 0xFF) shl 8) or (response[1].toInt() and 0xFF)
             val avail = minOf(dataLen - 2, response.size - 4)
             if (avail < 8) throw IllegalArgumentException("TOC 不含描述符")
-            val descCount = avail / 8
-            val numbers = IntArray(descCount)
-            val starts = IntArray(descCount)
-            val audio = BooleanArray(descCount)
-            var leadOut = 0
-            for (i in 0 until descCount) {
+            fun unsigned(index: Int) = response[index].toInt() and 0xFF
+            val descriptors = List(avail / 8) { i ->
                 val off = 4 + i * 8
-                val control = response[off + 1].toInt() and 0x0F
-                numbers[i] = response[off + 2].toInt() and 0xFF
-                starts[i] = be32(response, off + 4)
-                audio[i] = (control and 0x04) == 0
-                if (numbers[i] == 0xAA) leadOut = starts[i]
+                TocDescriptor(unsigned(off), unsigned(off + 1), unsigned(off + 2),
+                    unsigned(off + 3), be32(response, off + 4))
             }
-            val toc = Toc(ArrayList(descCount))
-            toc.firstTrack = response[2].toInt() and 0xFF
-            toc.lastTrack = response[3].toInt() and 0xFF
-            if (leadOut == 0 && descCount > 0) leadOut = starts[descCount - 1]
-            toc.leadOutLba = leadOut
-            for (i in 0 until descCount) {
-                if (numbers[i] == 0xAA || !audio[i]) continue
-                val end = if (i + 1 < descCount) starts[i + 1] else leadOut
-                toc.tracks.add(Track(numbers[i], starts[i], end, true))
+            val snapshot = DiscSnapshot(unsigned(2), unsigned(3),
+                responseComplete = avail == dataLen - 2 && avail % 8 == 0,
+                descriptors = descriptors)
+            val toc = Toc(ArrayList(), snapshot)
+            toc.firstTrack = snapshot.firstTrack
+            toc.lastTrack = snapshot.lastTrack
+            toc.leadOutLba = snapshot.leadOutLba
+            for ((index, descriptor) in descriptors.withIndex()) {
+                if (!descriptor.audio) continue
+                val end = descriptors.getOrNull(index + 1)?.startLba ?: snapshot.leadOutLba
+                toc.tracks.add(Track(descriptor.number, descriptor.startLba, end, true))
             }
             return toc
         }

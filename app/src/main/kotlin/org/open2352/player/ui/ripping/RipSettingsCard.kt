@@ -8,6 +8,9 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import org.open2352.player.R
+import org.open2352.player.rip.verification.ctdb.CtdbDirectChoice
+import org.open2352.player.rip.verification.ctdb.CtdbDirectConsent
+import org.open2352.player.rip.verification.ctdb.CtdbLocalChoices
 import org.open2352.player.ui.Fonts
 import org.open2352.player.ui.ThemeUtils
 import org.open2352.player.ui.appearance.AccentColors
@@ -22,17 +25,74 @@ private fun modeLabel(mode: org.open2352.player.rip.secure.ExtractionMode): Int 
 /** Immutable handoff: the card has no engine, metadata, or rip-session dependency. */
 data class RipOptions(val speed: Int = 8, val format: String? = "WAV", val compression: Int = 5,
     val mode: org.open2352.player.rip.secure.ExtractionMode = org.open2352.player.rip.secure.ExtractionMode.SafeLocalConsistency,
-    val publicationPolicy: org.open2352.player.rip.secure.PublicationPolicy = org.open2352.player.rip.secure.PublicationPolicy.AllowLocalConsistency) {
+    val publicationPolicy: org.open2352.player.rip.secure.PublicationPolicy = org.open2352.player.rip.secure.PublicationPolicy.AllowLocalConsistency,
+    val verificationEnabled: Boolean = false,
+    val accurateRipEnabled: Boolean = true,
+    val ctdbEnabled: Boolean = true,
+    val driveOffsetFrames: Int? = null,
+    val ctdbDirect: CtdbDirectChoice? = null
+) {
+    internal fun linked(choice: CtdbDirectChoice) = copy(verificationEnabled = true, ctdbEnabled = true,
+        accurateRipEnabled = choice.previous.verification && choice.previous.accurateRip, ctdbDirect = choice)
+
+    internal fun unlinked(): RipOptions {
+        val local = ctdbDirect?.previous ?: return this
+        return copy(verificationEnabled = local.verification, accurateRipEnabled = local.accurateRip,
+            ctdbEnabled = local.ctdb, ctdbDirect = null)
+    }
+
     fun jobLine(context: Context): String {
         val output = if (format == "FLAC") context.getString(R.string.rip_job_flac_fmt, compression, speedLabel(context))
             else context.getString(R.string.rip_job_wav_fmt, speedLabel(context))
-        val quality = context.getString(modeLabel(mode))
+        val quality = context.getString(if (mode == org.open2352.player.rip.secure.ExtractionMode.ComparisonUnverified)
+            R.string.rip_mode_comparison_detail else modeLabel(mode))
         return "$output · $quality"
     }
 
     private fun speedLabel(context: Context): String = if (speed == 0) context.getString(R.string.rip_speed_auto)
         else context.getString(R.string.rip_speed_value_fmt, speed) + "（" +
             context.getString(R.string.rip_speed_unconfirmed) + "）"
+}
+
+internal const val CTDB_SAVE_FAILURE = "无法确认 CTDB 联网设置已保存。重启后可能仍使用原设置，请重试。"
+
+/** Main-thread state retained by the coordinator. The observer belongs to the current
+ * presentation only and is detached on dismissal or disposal, unlike the save itself. */
+class RipSettingsCommit internal constructor(
+    private val persist: (CtdbDirectChoice?, (Result<CtdbDirectChoice?>) -> Unit) -> Unit,
+    private val publish: (RipOptions) -> Unit,
+    private val failed: () -> Unit = {},
+    internal val current: (CtdbDirectChoice?) -> Boolean = { true }
+) {
+    private val main = android.os.Handler(android.os.Looper.getMainLooper())
+    internal class Attempt(val draft: RipOptions) {
+        var result: Result<RipOptions>? = null
+        var observer: ((Result<RipOptions>) -> Unit)? = null
+    }
+    internal var latest: Attempt? = null
+        private set
+
+    internal fun submit(next: RipOptions): Attempt {
+        check(latest?.result != null || latest == null)
+        val attempt = Attempt(next)
+        latest = attempt
+        val choice = next.ctdbDirect?.takeIf { next.verificationEnabled && next.ctdbEnabled }
+        persist(choice) { outcome ->
+            main.post {
+                if (latest !== attempt || attempt.result != null) return@post
+                val result = outcome.mapCatching {
+                    check(current(it)) { "Superseded CTDB settings" }
+                    next.copy(ctdbDirect = it)
+                }
+                attempt.result = result
+                result.fold(publish) { failed() }
+                val observer = attempt.observer
+                attempt.observer = null
+                observer?.invoke(result)
+            }
+        }
+        return attempt
+    }
 }
 
 class RipSettingsCard(
@@ -49,6 +109,10 @@ class RipSettingsCard(
     private val onConfirmed: (RipOptions) -> Unit,
     private val onCancelled: () -> Unit,
     private val committedOptions: (() -> RipOptions)? = null,
+    private val onVerificationHistory: (() -> Unit)? = null,
+    private val directAvailable: Boolean = CtdbDirectConsent.available,
+    persistDirect: ((CtdbDirectChoice?, (Result<CtdbDirectChoice?>) -> Unit) -> Unit)? = null,
+    private val commits: RipSettingsCommit? = persistDirect?.let { RipSettingsCommit(it, onCommitted) },
     private val speedSnapshot: () -> org.open2352.player.scsi.DriveSpeedSnapshot? = { null }
 ) {
     // Standalone cards retain their legacy local store; assembled workflow reads its owner.
@@ -56,6 +120,11 @@ class RipSettingsCard(
     val options: RipOptions
         get() = committedOptions?.invoke() ?: localOptions
     private var draft = options
+    private var commitSession = 0L
+    private var disposed = false
+    private var closing = false
+    private var observing: RipSettingsCommit.Attempt? = null
+    private var listener: ((Result<RipOptions>) -> Unit)? = null
     private val origin = IntArray(2)
     private val speedValue: TextView = card.findViewById(R.id.spin_speed_value)
     private val formatLabel: TextView = card.findViewById(R.id.spin_format_label)
@@ -64,6 +133,13 @@ class RipSettingsCard(
     private val back: TextView = card.findViewById(R.id.rip_back)
     private val apply: TextView = card.findViewById(R.id.rip_apply)
     private val confirm: TextView = card.findViewById(R.id.rip_confirm)
+    private val verification: android.widget.CheckBox = card.findViewById(R.id.rip_verification)
+    private val accurateRip: android.widget.CheckBox = card.findViewById(R.id.rip_accuraterip)
+    private val ctdb: android.widget.CheckBox = card.findViewById(R.id.rip_ctdb)
+    private val direct: android.widget.CheckBox = card.findViewById(R.id.rip_ctdb_direct)
+    private var consentDialog: android.app.AlertDialog? = null
+    private val offset: android.widget.EditText = card.findViewById(R.id.rip_drive_offset)
+    private val history: TextView = card.findViewById(R.id.rip_verification_history)
     private val selectorMenu: org.open2352.player.ui.overlay.SelectorMenu
 
     init {
@@ -72,7 +148,34 @@ class RipSettingsCard(
         for (id in listOf(R.id.spin_format_label, R.id.spin_speed_label, R.id.spin_compress_label,
             R.id.spin_mode_label, R.id.spin_format_value, R.id.spin_speed_value,
             R.id.spin_compress_value, R.id.spin_mode_value, R.id.rip_back, R.id.rip_apply,
-            R.id.rip_confirm)) Fonts.bindMixed(card.findViewById<TextView>(id), 400)
+            R.id.rip_confirm, R.id.rip_verification, R.id.rip_accuraterip, R.id.rip_ctdb, R.id.rip_ctdb_direct,
+            R.id.rip_offset_label, R.id.rip_drive_offset, R.id.rip_verification_privacy,
+            R.id.rip_verification_history)) Fonts.bindMixed(card.findViewById<TextView>(id), 400)
+        verification.setOnCheckedChangeListener { _, enabled ->
+            setVerificationControlsEnabled(enabled)
+        }
+        direct.isEnabled = directAvailable
+        if (directAvailable) {
+            card.findViewById<TextView>(R.id.rip_verification_privacy).setText(R.string.rip_ctdb_direct_privacy)
+            direct.setOnClickListener {
+                if (!direct.isChecked) {
+                    draft = readDraft().unlinked()
+                    paintVerification()
+                } else {
+                    // The checkbox itself is not consent. Dismiss/back leaves the draft unchanged.
+                    direct.isChecked = false
+                    confirmDirect()
+                }
+            }
+            card.addOnAttachStateChangeListener(object : View.OnAttachStateChangeListener {
+                override fun onViewAttachedToWindow(v: View) {}
+                override fun onViewDetachedFromWindow(v: View) { consentDialog?.dismiss() }
+            })
+        }
+        if (onVerificationHistory != null) {
+            history.visibility = View.VISIBLE
+            history.setOnClickListener { onVerificationHistory.invoke() }
+        }
         host.registerForm(scrim, card)
         card.findViewById<View>(R.id.spin_format_btn).setOnClickListener { anchor ->
             openMenu("format", anchor)
@@ -84,14 +187,8 @@ class RipSettingsCard(
             openMenu("compress", anchor)
         }
         back.setOnClickListener { dismiss() }
-        apply.setOnClickListener {
-            commitDraft()
-            close(Runnable { onApplied(options) })
-        }
-        confirm.setOnClickListener {
-            commitDraft()
-            close(Runnable { onConfirmed(options) })
-        }
+        apply.setOnClickListener { commitDraft(onApplied) }
+        confirm.setOnClickListener { commitDraft(onConfirmed) }
         scrim.setOnClickListener {
             if (menu.visibility == View.VISIBLE) closeMenu() else close(null)
         }
@@ -112,25 +209,157 @@ class RipSettingsCard(
         }
     }
 
-    private fun commitDraft() {
-        if (committedOptions == null) {
-            localOptions = draft
+    private fun confirmDirect() {
+        if (consentDialog != null || !host.isPresented(scrim)) return
+        val dialog = android.app.AlertDialog.Builder(context)
+            .setTitle(R.string.rip_ctdb_direct)
+            .setMessage(R.string.rip_ctdb_direct_consent)
+            .setNegativeButton(android.R.string.cancel, null)
+            .setPositiveButton(R.string.rip_ctdb_direct_agree) { source, _ ->
+                if (source !== consentDialog || !host.isPresented(scrim)) return@setPositiveButton
+                val local = CtdbLocalChoices(verification.isChecked, accurateRip.isChecked, ctdb.isChecked)
+                draft = readDraft().linked(CtdbDirectChoice.confirmed(local))
+                paintVerification()
+            }.create()
+        consentDialog = dialog
+        dialog.setOnDismissListener { if (consentDialog === dialog) consentDialog = null }
+        dialog.show()
+        Fonts.bindDialog(dialog)
+    }
+
+    private fun setVerificationControlsEnabled(enabled: Boolean) {
+        val linked = draft.ctdbDirect != null
+        verification.isEnabled = !linked
+        for (field in listOf(accurateRip, ctdb, offset)) {
+            field.isEnabled = enabled && !(field === ctdb && linked)
+            field.alpha = if (field.isEnabled) 1f else 0.55f
         }
-        onCommitted(draft)
+        if (!enabled) offset.error = null
     }
 
-    /** Uncommitted value handoff. Restoring never invokes commit/apply/confirm/cancel. */
-    fun captureDraft(): RipOptions? = if (host.isPresented(scrim)) draft.copy() else null
-    fun restoreDraft(options: RipOptions, anchor: View?) {
-        draft = options.copy()
-        paintValues()
-        host.show(scrim, card, anchor, origin, Runnable {})
+    // Leave in-progress signed input intact when a dropdown repaints its value.
+    private fun readDraft() = draft.copy(
+        verificationEnabled = verification.isChecked,
+        accurateRipEnabled = accurateRip.isChecked,
+        ctdbEnabled = ctdb.isChecked,
+        driveOffsetFrames = offset.text.toString().toIntOrNull()
+    )
+
+    private fun commitDraft(then: (RipOptions) -> Unit) {
+        if (disposed || closing || !apply.isEnabled || !host.isPresented(scrim)) return
+        val next = readDraft()
+        if (next.verificationEnabled && offset.text.isNotEmpty() && next.driveOffsetFrames == null) {
+            offset.requestFocus()
+            offset.error = context.getString(R.string.rip_offset_error)
+            return
+        }
+        setActionsEnabled(false)
+        direct.error = null
+        if (commits != null && directAvailable) {
+            observe(commits.submit(next), then)
+        } else {
+            onCommitted(next)
+            finishCommit(next, then)
+        }
     }
 
-    fun open(anchor: View?) {
-        draft = options.copy(publicationPolicy = org.open2352.player.rip.secure.PublicationPolicy.AllowLocalConsistency)
+    private fun finishCommit(saved: RipOptions, then: (RipOptions) -> Unit) {
+        draft = saved
+        if (committedOptions == null) localOptions = saved
+        val session = commitSession
+        var delivered = false
+        closeCard(Runnable {
+            if (delivered || disposed) return@Runnable
+            if (commits != null && (session != commitSession || !commits.current(saved.ctdbDirect))) return@Runnable
+            delivered = true
+            then(options)
+        })
+    }
+
+    private fun setActionsEnabled(enabled: Boolean) {
+        apply.isEnabled = enabled
+        confirm.isEnabled = enabled
+        direct.isEnabled = enabled && directAvailable
+    }
+
+    private fun observe(attempt: RipSettingsCommit.Attempt, then: ((RipOptions) -> Unit)?) {
+        val session = commitSession
+        observing = attempt
+        setActionsEnabled(false)
+        val receive: (Result<RipOptions>) -> Unit = receive@{ result ->
+            if (disposed || closing || !host.isPresented(scrim)) return@receive
+            observing = null
+            listener = null
+            if (result.isFailure) {
+                setActionsEnabled(true)
+                showSaveError()
+            } else if (then != null && session == commitSession) {
+                finishCommit(result.getOrThrow(), then)
+            } else {
+                // Rotation/reopening can reflect an accepted save, never replay Start.
+                draft = result.getOrThrow()
+                paintValues()
+            }
+        }
+        listener = receive
+        attempt.observer = receive
+    }
+
+    private fun showSaveError() {
+        direct.error = CTDB_SAVE_FAILURE
+    }
+
+    internal fun stopPresentation() {
+        commitSession++
+        observing?.let { if (it.observer === listener) it.observer = null }
+        listener = null
+    }
+
+    internal fun resumePresentation() {
+        val attempt = observing ?: return
+        if (disposed || closing || listener != null || !host.isPresented(scrim)) return
+        val outcome = attempt.result
+        if (outcome == null) observe(attempt, null) else {
+            observing = null
+            draft = outcome.getOrNull() ?: attempt.draft
+            paintValues()
+            if (outcome.isFailure) showSaveError()
+        }
+    }
+
+    private fun detachCommit() {
+        stopPresentation()
+        observing = null
+    }
+
+    internal fun dispose() {
+        disposed = true
+        detachCommit()
+        consentDialog?.dismiss()
+    }
+
+    /** Only the immutable draft crosses recreation, never an unstarted handoff. */
+    fun captureDraft(): RipOptions? = if (!closing && host.isPresented(scrim)) observing?.draft ?: readDraft() else null
+    fun restoreDraft(options: RipOptions, anchor: View?) = present(options, anchor)
+
+    fun open(anchor: View?) = present(null, anchor)
+
+    private fun present(restored: RipOptions?, anchor: View?) {
+        if (disposed) return
+        detachCommit()
+        closing = false
+        val attempt = commits?.latest
+        val result = attempt?.result
+        draft = when {
+            attempt != null && result == null -> attempt.draft
+            result?.isFailure == true -> restored ?: attempt.draft
+            restored != null && restored !== attempt?.draft -> restored
+            else -> options.copy(publicationPolicy = org.open2352.player.rip.secure.PublicationPolicy.AllowLocalConsistency)
+        }
         paintValues()
         host.show(scrim, card, anchor, origin, Runnable {})
+        if (attempt != null && result == null) observe(attempt, null)
+        if (result?.isFailure == true) showSaveError()
     }
 
     /** Dropdown consumes one Back before the form's existing cancel workflow. */
@@ -143,7 +372,8 @@ class RipSettingsCard(
     }
 
     private fun dismiss() {
-        if (confirmed()) {
+        // Back withdraws the handoff, not an already submitted settings change.
+        if (observing != null || closing || confirmed()) {
             draft = options
             close(null)
             return
@@ -152,6 +382,16 @@ class RipSettingsCard(
     }
 
     fun close(then: Runnable?) {
+        detachCommit()
+        closeCard(then)
+    }
+
+    private fun closeCard(then: Runnable?) {
+        if (disposed) return
+        closing = true
+        setActionsEnabled(false)
+        consentDialog?.dismiss()
+        consentDialog = null
         if (!host.isPresented(scrim)) {
             then?.run()
             return
@@ -165,6 +405,7 @@ class RipSettingsCard(
         back.setTextColor(accent)
         apply.setTextColor(accent)
         confirm.setTextColor(accent)
+        history.setTextColor(accent)
         card.findViewWithTag<TextView>("extraction-mode")?.setTextColor(ThemeUtils.themeColor(context, R.attr.cFg))
     }
 
@@ -180,7 +421,25 @@ class RipSettingsCard(
         }
     }
 
+    private fun paintVerification() {
+        direct.isChecked = draft.ctdbDirect != null
+        verification.isChecked = draft.verificationEnabled
+        accurateRip.isChecked = draft.accurateRipEnabled
+        ctdb.isChecked = draft.ctdbEnabled
+        setVerificationControlsEnabled(draft.verificationEnabled)
+    }
+
     private fun paintValues() {
+        setActionsEnabled(true)
+        direct.error = null
+        if (!directAvailable) draft = draft.unlinked()
+        paintVerification()
+        offset.error = null
+        offset.setText(draft.driveOffsetFrames?.toString().orEmpty())
+        paintSelectors()
+    }
+
+    private fun paintSelectors() {
         card.findViewWithTag<TextView>("extraction-mode")?.let { field ->
             field.text = context.getString(modeLabel(draft.mode))
             field.contentDescription = context.getString(R.string.desc_setting_fmt,
@@ -277,7 +536,7 @@ class RipSettingsCard(
             } else {
                 draft
             }
-            paintValues()
+            paintSelectors()
         }
     }
 

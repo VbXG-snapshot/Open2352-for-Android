@@ -6,7 +6,7 @@
         <layer-list>
             <item android:top="-3dp" android:left="-3dp" android:right="-3dp">
                 <shape android:shape="rectangle">
-                    <stroke android:width="2px" android:color="@color/c_accent" />
+                    <stroke android:width="2px" android:color="?android:attr/colorAccent" />
                 </shape>
             </item>
         </layer-list>

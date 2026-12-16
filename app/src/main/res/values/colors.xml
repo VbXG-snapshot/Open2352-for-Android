@@ -28,9 +28,9 @@
     <color name="c_gesture_light">#47131A22</color>
     <color name="c_well_light">#E6E9EC</color>
 
-    <!-- 两主题共用 -->
-    <color name="c_accent">#50D2A7</color>
-    <color name="c_accent_ink">#08251C</color>
+    <!-- 操作控件不跟随封面或系统强调色。 -->
+    <color name="c_action_dark">#D7D9DD</color>
+    <color name="c_action_light">#34383F</color>
     <color name="c_amber">#E1B75C</color>
 
     <!-- 播放键缺省（无封面时），oklch(82% 0.008 255) / oklch(18% 0.015 255) -->

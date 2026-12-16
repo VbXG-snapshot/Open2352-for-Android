@@ -155,6 +155,111 @@ class SecureRipWorkerTest {
         }
     }
 
+    @Test fun fastCaptureNeedsSessionPreflightWithoutSecureCacheQualification() {
+        val directory = Files.createTempDirectory("fast-session").toFile()
+        try {
+            val toc = Toc.parse(byteArrayOf(0,18,1,1,0,16,1,0,0,0,0,0,0,16,-86,0,0,0,0,16))
+            val phases = mutableListOf<String>()
+            val engine = RipEngine(object : Drive(null) {
+                override fun requestSpeed(speedX: Int): SpeedSetResult {
+                    phases.add("speed"); return SpeedSetResult.Accepted
+                }
+            }, toc, null, directory, object : RipEngineTest.NoWarning() {})
+            engine.setExtractionMode(ExtractionMode.FastReadOnly)
+            engine.setSecurePreflight { fail("No cache qualification for fast mode"); null }
+            engine.setSecureReaderFactory { _, _ -> object : SecureTrackReader {
+                override fun cancel() {}
+                override fun extract(begin: Int, end: Int, output: WriterPcmBatches): TrackQualityReport {
+                    phases.add("extract")
+                    return TrackQualityReport(3, 7, 1, 0, 6)
+                }
+            } }
+            engine.setSessionPreflight { phases.add("session"); SessionProof.SINGLE }
+            engine.start()
+            val thread = RipEngine::class.java.getDeclaredField("thread").apply { isAccessible = true }.get(engine) as Thread
+            thread.join(5000); assertFalse(thread.isAlive)
+            Shadows.shadowOf(Looper.getMainLooper()).idle()
+            assertEquals(listOf("session", "speed", "extract"), phases)
+        } finally { directory.deleteRecursively() }
+    }
+
+    @Test fun sessionPreflightHonorsChangedMediaDespiteCancelledUiAndDoesNotDispatchSpeed() {
+        for (changed in listOf(true, false)) {
+            val directory = Files.createTempDirectory("cancelled-recheck").toFile()
+            try {
+                val toc = Toc.parse(byteArrayOf(0,18,1,1,0,16,1,0,0,0,0,0,0,16,-86,0,0,0,0,16))
+                val events = mutableListOf<String>()
+                val engine = RipEngine(object : Drive(null) {
+                    override fun requestSpeed(speedX: Int): SpeedSetResult {
+                        events.add("speed"); return SpeedSetResult.Accepted
+                    }
+                }, toc, null, directory, object : RipEngineTest.NoWarning() {
+                    override fun onMediaInvalidated() { events.add("invalidate") }
+                    override fun onTerminated(summary: RipSummary) { events.add("release") }
+                })
+                engine.setExtractionMode(ExtractionMode.FastReadOnly)
+                val probeDrive = Drive(object : ScsiTransport {
+                    override fun execute(cdb: ByteArray?, dataOut: ByteArray?, dataInLen: Int, timeoutMs: Int): ByteArray {
+                        assertEquals(0x43, cdb!![0].toInt())
+                        if (cdb[2].toInt() == 1) return byteArrayOf(0,10,1,1,0,16,1,0,0,0,0,0)
+                        engine.cancel() // While the format-0 recheck is in flight, not before dispatch.
+                        return byteArrayOf(0,18,1,1,0,16,1,0,0,0,0,0,0,16,-86,0,0,0,0,16)
+                            .apply { if (changed) this[19]++ }
+                    }
+                    override fun resetRecovery() = fail()
+                    override fun close() = fail()
+                }, { 0L }, {})
+                engine.setSessionPreflight {
+                    probeDrive.probeSingleSession(toc.discSnapshot, {
+                        if (engine.isCancelled()) throw ScsiException("cancelled", fault = ScsiFault.CANCELLED)
+                        true
+                    }, { true })
+                }
+                engine.start()
+                val thread = RipEngine::class.java.getDeclaredField("thread").apply { isAccessible = true }.get(engine) as Thread
+                thread.join(5000); assertFalse(thread.isAlive)
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                assertEquals(if (changed) listOf("invalidate", "release") else listOf("release"), events)
+            } finally { directory.deleteRecursively() }
+        }
+    }
+
+    @Test fun mediaTerminationInvalidatesBeforeLoanReleaseEvenWhenCancellationWins() {
+        val toc = Toc.parse(byteArrayOf(0,18,1,1,0,16,1,0,0,0,0,0,0,16,-86,0,0,0,0,16))
+        for (cancelled in listOf(false, true)) for (code in listOf(8, 10, 11, 17, 12, 7)) {
+            val events = mutableListOf<String>()
+            val directory = Files.createTempDirectory("native-session-identity").toFile()
+            val engine = RipEngine(object : Drive(null) {
+                override fun requestSpeed(speedX: Int) = SpeedSetResult.Accepted
+            }, toc, null, directory, object : RipEngineTest.NoWarning() {
+                override fun onMediaInvalidated() {
+                    assertSame(Looper.getMainLooper(), Looper.myLooper())
+                    events.add("invalidated")
+                }
+                override fun onTerminated(summary: RipSummary) {
+                    assertEquals(cancelled, summary.cancelled)
+                    events.add("released")
+                }
+            })
+            engine.setSecurePreflight { null }
+            engine.setSecureReaderFactory { _, _ -> object : SecureTrackReader {
+                override fun cancel() {}
+                override fun extract(begin: Int, end: Int, output: WriterPcmBatches): TrackQualityReport {
+                    if (cancelled) engine.cancel()
+                    return TrackQualityReport(3, code, 1, 0, 6)
+                }
+            } }
+            try {
+                engine.start()
+                val thread = RipEngine::class.java.getDeclaredField("thread").apply { isAccessible = true }.get(engine) as Thread
+                thread.join(5000); assertFalse(thread.isAlive)
+                Shadows.shadowOf(Looper.getMainLooper()).idle()
+                val expected = if (code in listOf(8,10,11,17)) listOf("invalidated", "released") else listOf("released")
+                assertEquals("code=$code, cancelled=$cancelled", expected, events)
+            } finally { directory.deleteRecursively() }
+        }
+    }
+
     @Test fun fatalNativeSessionStopsBeforeNextTrackWithoutPretendingUserCancelled() {
         for (termination in listOf(5, 6, 8, 10, 11, 13, 17, 7)) {
             val directory = Files.createTempDirectory("fatal-native-session").toFile()

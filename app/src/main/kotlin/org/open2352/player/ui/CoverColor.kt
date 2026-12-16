@@ -68,7 +68,8 @@ class CoverColor private constructor() {
             }
             // 低饱和封面（黑灰封面只剩近似灰的桶）：强行提饱和度会得到发白的浅色，
             // 亮色主题下没法读；视为无彩色封面，由调用方落到中性灰。
-            if (bestS < 0.25f) {
+            // A green or teal dominant hue uses the neutral play fallback, not another bucket.
+            if (bestS < 0.25f || bestH * 360f in 75f..185f) {
                 return null
             }
             val rgb = hslToRgb(bestH, clamp(bestS, 0.46f, 0.7f), 0.62f)

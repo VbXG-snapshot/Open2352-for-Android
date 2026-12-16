@@ -22,6 +22,15 @@ import java.util.concurrent.TimeUnit
 @Config(sdk = [28], shadows = [MainActivityFixture.Engine::class])
 @LooperMode(LooperMode.Mode.PAUSED)
 class ServiceLeaseReadTest : MainActivityFixture() {
+    // The engine listener routes events into PlayerService, not out to the UI.
+    private val uiListener = object : org.open2352.player.engine.CdPlayer.Listener {
+        override fun onState(state: Int) = Unit
+        override fun onTrackList(toc: org.open2352.player.scsi.Toc?) = Unit
+        override fun onProgress(trackIndex: Int, secInTrack: Int, trackTotalSec: Int) = Unit
+        override fun onTrackChanged(trackIndex: Int) = Unit
+        override fun onError(message: String?) = Unit
+    }
+
     @org.junit.Before fun authorizedUsbForLease() {
         grant()
         // Real-engine handoff tests inject a player without invoking physical connect.
@@ -118,7 +127,7 @@ class ServiceLeaseReadTest : MainActivityFixture() {
                 super.unbindService(connection)
             }
         }
-        val binding = PlaybackServiceBinding(activityContext, { engineListeners.last() }, {})
+        val binding = PlaybackServiceBinding(activityContext, { uiListener }, {})
         binding.startAndBind()
         Shadows.shadowOf(app).boundServiceConnections.last().onServiceConnected(
             ComponentName(app, PlayerService::class.java), service.onBind(Intent()))
@@ -176,7 +185,7 @@ class ServiceLeaseReadTest : MainActivityFixture() {
         Engine.handoff = { entered.countDown(); assertTrue(resume.await(5, TimeUnit.SECONDS)); true }
         service.connectDevice(device)
         val context = RuntimeEnvironment.getApplication()
-        val binding = PlaybackServiceBinding(context, { engineListeners.last() }, {})
+        val binding = PlaybackServiceBinding(context, { uiListener }, {})
         binding.startAndBind()
         val registration = Shadows.shadowOf(context).boundServiceConnections.last()
         registration.onServiceConnected(ComponentName(context, PlayerService::class.java), service.onBind(Intent()))
@@ -210,7 +219,7 @@ class ServiceLeaseReadTest : MainActivityFixture() {
             override fun connectDevice(device: android.hardware.usb.UsbDevice?) = throw AssertionError("Pending handoff cannot reconnect")
         }
         val context = RuntimeEnvironment.getApplication()
-        val binding = PlaybackServiceBinding(context, { engineListeners.last() }, {})
+        val binding = PlaybackServiceBinding(context, { uiListener }, {})
         PlaybackServiceBinding::class.java.getDeclaredField("service").apply { isAccessible = true }.set(binding, backend)
         val method = binding.javaClass.methods.firstOrNull { it.name == "borrowDriveForRipAsync" }
         assertNotNull("Main-thread handoff needs an asynchronous acquisition seam", method)
@@ -230,7 +239,7 @@ class ServiceLeaseReadTest : MainActivityFixture() {
     @Test @Config(sdk = [21, 22, 28]) fun borrowedBindingRejectsEveryPlaybackMutation() {
         service.connectDevice(device)
         val context = RuntimeEnvironment.getApplication()
-        val binding = PlaybackServiceBinding(context, { engineListeners.last() }, {})
+        val binding = PlaybackServiceBinding(context, { uiListener }, {})
         binding.startAndBind()
         Shadows.shadowOf(context).boundServiceConnections.last().onServiceConnected(
             ComponentName(context, PlayerService::class.java), service.onBind(Intent()))
@@ -314,8 +323,7 @@ class ServiceLeaseReadTest : MainActivityFixture() {
         }
         service.connectDevice(device)
         val context = RuntimeEnvironment.getApplication()
-        val listener = engineListeners.last()
-        val binding = PlaybackServiceBinding(context, { listener }, {})
+        val binding = PlaybackServiceBinding(context, { uiListener }, {})
         binding.startAndBind()
         Shadows.shadowOf(context).boundServiceConnections.last().onServiceConnected(
             ComponentName(context, PlayerService::class.java), service.onBind(Intent()))

@@ -38,7 +38,7 @@
         android:padding="8dp"
         android:background="?android:attr/selectableItemBackground"
         android:text="@string/metadata_refresh"
-        android:textColor="@color/c_accent" />
+        android:textColor="?android:attr/colorAccent" />
     </LinearLayout>
 
     <ScrollView
@@ -74,7 +74,7 @@
             android:paddingStart="8dp"
             android:paddingEnd="8dp"
             android:text="@string/btn_cancel"
-            android:textColor="@color/c_accent"
+            android:textColor="?android:attr/colorAccent"
             android:textSize="14sp" />
 
         <Space
@@ -91,7 +91,7 @@
             android:paddingStart="8dp"
             android:paddingEnd="8dp"
             android:text="@string/btn_change_cover"
-            android:textColor="@color/c_accent"
+            android:textColor="?android:attr/colorAccent"
             android:textSize="14sp"
             android:visibility="gone" />
 
@@ -105,7 +105,7 @@
             android:paddingStart="8dp"
             android:paddingEnd="8dp"
             android:text="@string/btn_apply"
-            android:textColor="@color/c_accent"
+            android:textColor="?android:attr/colorAccent"
             android:textSize="14sp" />
     </LinearLayout>
 </LinearLayout>

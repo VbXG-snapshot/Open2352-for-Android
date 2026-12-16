@@ -7,7 +7,14 @@ import org.open2352.player.R
 import org.open2352.player.engine.CdPlayer
 import org.open2352.player.rip.RipEngine
 import org.open2352.player.rip.RipSummary
+import org.open2352.player.rip.verification.ctdb.CtdbDirectConsent
+import org.open2352.player.rip.verification.ctdb.CtdbPrefetch
+import org.open2352.player.rip.verification.ctdb.CtdbQueryStatus
 import org.open2352.player.scsi.Drive
+import org.open2352.player.scsi.DriveSpeedSnapshot
+import org.open2352.player.scsi.ScsiException
+import org.open2352.player.scsi.ScsiFault
+import org.open2352.player.scsi.SessionProof
 import org.open2352.player.scsi.Toc
 import org.open2352.player.ui.TrackAdapter
 import org.open2352.player.ui.album.DiscAlbumSession
@@ -75,6 +82,7 @@ class RipCoordinator(
             it.savedCodec = source.savedCodec; it.frac = source.frac
         } }.toMutableList()
         rows = { detachedRows }
+        ctdbSink = null
         observer = null
         presentation = Detached
         busy = { driveOccupied }
@@ -82,6 +90,7 @@ class RipCoordinator(
         onWorkerIdle = {}
         outputAccess = null
         visible = false
+        cancelDeferredStart()
     }
 
     fun replayUi() {
@@ -158,7 +167,7 @@ class RipCoordinator(
     var options = RipOptions()
         private set
     private var engine: RipEngine? = null
-    private class Job(val toc: Toc, val options: RipOptions, val drive: Drive) {
+    private class Job(val toc: Toc, val options: RipOptions, val drive: Drive, val installedGeneration: Long?) {
         var acceptsCallbacks = true
         var terminal = false
         var cancelRequested = false
@@ -172,12 +181,34 @@ class RipCoordinator(
         val picks = BooleanArray(toc.trackCount())
     }
     private var job: Job? = null
+
+    // Main-thread presentation only. CdPlayer installs one immutable snapshot per insertion;
+    // even a replacement with the same numeric generation must not revive a queued prompt.
+    private class VerificationMedia(val id: String, val toc: Toc, val drive: Drive, val snapshot: DriveSpeedSnapshot)
+    private var verificationMedia: VerificationMedia? = null
+
+    internal fun canPresentVerification(id: String): Boolean {
+        val media = verificationMedia ?: return false
+        return media.id == id && playback.driveForRip() === media.drive && playback.toc() === media.toc &&
+            playback.speedSnapshot() === media.snapshot
+    }
+
     val driveOccupied: Boolean get() = job != null || synchronized(borrowedDrives) {
         playback.driveForRip()?.let { borrowedDrives.contains(it) } == true
     }
     companion object {
         private val borrowedDrives = java.util.Collections.newSetFromMap(java.util.IdentityHashMap<Drive, Boolean>())
     }
+    private fun sameLoanMedium(candidate: Job) = playback.driveForRip() === candidate.drive &&
+        playback.toc() === candidate.toc && playback.speedSnapshot()?.generation == candidate.installedGeneration
+
+    /** Main thread, before release. Presentation cancellation does not cancel this obligation. */
+    private fun invalidateLoan(candidate: Job) {
+        if (job !== candidate || candidate.terminal || !sameLoanMedium(candidate)) return
+        ctdbMediaChanged(null)
+        playback.invalidateRipMedia(candidate.drive)
+    }
+
     private fun currentIdentity(candidate: Job): Boolean =
         job === candidate && currentMediaIdentity(candidate)
 
@@ -201,8 +232,9 @@ class RipCoordinator(
     private fun captureStart() = StartSnapshot(playback.toc(), playback.driveForRip(),
         playback.speedSnapshot()?.generation, options, rows().toList())
 
-    private fun validStart(): Boolean {
-        val snapshot = pendingStart ?: return false
+    private fun validStart(): Boolean = pendingStart?.let(::validStart) == true
+
+    private fun validStart(snapshot: StartSnapshot): Boolean {
         return playback.toc() === snapshot.toc && playback.driveForRip() === snapshot.drive &&
             playback.speedSnapshot()?.generation == snapshot.speedGeneration && options == snapshot.options &&
             snapshot.rows.size == rows().size && rows().indices.all { rows()[it] === snapshot.rows[it] } &&
@@ -212,6 +244,7 @@ class RipCoordinator(
     fun onVisible() {
         if (destroyed) return
         visible = true
+        reportSaveFailure()
         pendingErrors?.let { counts ->
             pendingErrors = null
             if (playback.toc() === pendingErrorToc && playback.driveForRip() === pendingErrorDrive)
@@ -228,6 +261,7 @@ class RipCoordinator(
 
     fun onStopped() {
         visible = false
+        cancelDeferredStart()
         // Invalidate unstarted picker/handoff requests, not an already running worker.
         startAllowed = false
         startGeneration++
@@ -250,13 +284,165 @@ class RipCoordinator(
         this.outputAccess = outputAccess
     }
 
+    private var direct = CtdbDirectConsent.shared(context)
+    private var ctdbSink: ((CtdbQueryStatus) -> Unit)? = null
+    private var sessionOwner: java.lang.ref.WeakReference<org.open2352.player.ui.PlayerService>? = null
+    internal fun attachSessionOwner(service: org.open2352.player.ui.PlayerService) {
+        sessionOwner = java.lang.ref.WeakReference(service)
+    }
+    private fun prefetchFor(owner: CtdbDirectConsent) = CtdbPrefetch(owner, { mainHandler.post(it) }) {
+        if (owner === direct && !destroyed) ctdbSink?.invoke(it)
+    }
+    private var prefetch = prefetchFor(direct)
+    private var restoredSessionRevision: Long? = null
+
+    init { restoreConsent() }
+
+    /** A retained coordinator keeps its accepted worker, subscription and proof slot.
+     * Replacing an Activity only replaces the main-thread presentation sink. */
+    internal fun attachCtdb(owner: CtdbDirectConsent, onResult: (CtdbQueryStatus) -> Unit = {}) {
+        ctdbSink = onResult
+        if (owner === direct) return
+        prefetch.media(null, null)
+        direct = owner
+        prefetch = prefetchFor(owner)
+        restoreConsent()
+    }
+
+    private fun restoreConsent() {
+        restoredSessionRevision = null
+        val owner = direct
+        if (!owner.enabled) return
+        owner.io.execute {
+            val choice = owner.restore() ?: return@execute
+            mainHandler.post {
+                if (destroyed || owner !== direct || owner.choice != choice) return@post
+                if (options.ctdbDirect == null) {
+                    options = options.linked(choice)
+                    restoredSessionRevision = choice.revision
+                }
+                ctdbMediaChanged(albumSession.toc)
+            }
+        }
+    }
+
+    internal fun ctdbMediaChanged(toc: Toc?) {
+        if (idleRequest?.toc !== toc) {
+            cancelDeferredStart()
+            idleRequest = null
+        }
+        verificationMedia?.let { media ->
+            if (toc !== media.toc || !canPresentVerification(media.id)) verificationMedia = null
+        }
+        if (!direct.enabled) return
+        val current = toc?.takeIf { !destroyed && playback.toc() === it && albumSession.toc === it }
+        prefetch.media(current, current?.let { playback.speedSnapshot()?.generation })
+        // A delayed restore can miss the original connection worker. Dispatch once
+        // when both the retained consent and the installed TOC have arrived.
+        if (current != null && restoredSessionRevision != null && options.ctdbDirect?.revision == restoredSessionRevision) {
+            restoredSessionRevision = null
+            if (!driveOccupied) tryIdleSession()?.let { if (visible) presentation.toast(it) }
+        }
+    }
+
+    // The retained coordinator publishes the saved revision even if no card is attached.
+    // Only the originating visible card may turn a successful Confirm into a rip start.
+    private var saveWarningPending = false
+    private val settingsCommit = RipSettingsCommit({ choice, done -> direct.commitAsync(choice, done) },
+        ::publishOptions, {
+            // Revocation is immediate in memory, but this is NOT a successful Off receipt.
+            if (direct.access() == null) options = options.unlinked()
+            saveWarningPending = true
+            reportSaveFailure()
+            ctdbMediaChanged(albumSession.toc)
+        }, current = { saved ->
+            !destroyed && direct.choice == saved && direct.access()?.revision == saved?.revision
+        })
+    internal val directSettingsCommit get() = settingsCommit.takeIf { direct.enabled }
+
+    private fun reportSaveFailure() {
+        if (!saveWarningPending || !visible || destroyed || observer == null) return
+        saveWarningPending = false
+        presentation.toast(CTDB_SAVE_FAILURE)
+    }
+
     fun commitOptions(committed: RipOptions) {
+        val choice = committed.ctdbDirect?.takeIf { committed.verificationEnabled && committed.ctdbEnabled }
+        publishOptions(committed.copy(ctdbDirect = direct.commit(choice)))
+    }
+
+    private fun publishOptions(committed: RipOptions) {
+        saveWarningPending = false
         options = committed
         ripConfirmed = true
+        ctdbMediaChanged(albumSession.toc)
+    }
+
+    // Main thread only. The callback belongs to one probe, not just one drive: a
+    // second Apply can acquire the same medium before the first callback runs.
+    private class IdleRequest(val toc: Toc, val generation: Long, val revision: Long) {
+        var resume: (() -> Unit)? = null
+    }
+    private var idleRequest: IdleRequest? = null
+
+    internal fun cancelDeferredStart() { idleRequest?.resume = null }
+
+    internal fun deferUntilSessionEnds(action: () -> Unit): Boolean {
+        cancelDeferredStart()
+        val engine = sessionOwner?.get()?.getPlayer() ?: return false
+        if (!engine.sessionProbeBusy) return false
+        val snapshot = captureStart()
+        val picks = snapshot.rows.map { it.pick }
+        val mode = ripMode
+        val request = idleRequest
+        if (request == null || !visible || destroyed || snapshot.toc !== request.toc || snapshot.drive == null ||
+            snapshot.speedGeneration != request.generation || snapshot.options.ctdbDirect?.revision != request.revision ||
+            direct.access()?.revision != request.revision) {
+            presentation.toast("光驱正在检查光盘，请稍后重试")
+            return true
+        }
+        request.resume = {
+            if (visible && !destroyed && sessionOwner?.get()?.getPlayer() === engine &&
+                !engine.sessionProbeBusy && playback.state() == CdPlayer.STATE_READY && !driveOccupied &&
+                mode == ripMode && albumSession.toc === snapshot.toc && validStart(snapshot) &&
+                snapshot.rows.map { it.pick } == picks) action()
+        }
+        presentation.toast("正在检查光盘，完成后继续；按停止可取消")
+        return true
+    }
+
+    /** Apply does not borrow the drive or start a foreground rip. Confirm goes
+     * straight to the existing loan preflight, avoiding two competing probes. */
+    private fun tryIdleSession(): String? {
+        val choice = options.ctdbDirect ?: return null
+        val toc = albumSession.toc ?: return null
+        if (destroyed || playback.toc() !== toc || direct.access()?.revision != choice.revision ||
+            prefetch.capture(choice) != null) return null
+        if (!org.open2352.player.scsi.SessionInfo.candidate(toc.discSnapshot)) return "CTDB：此光盘布局不支持自动校验"
+        val unavailable = "CTDB：光驱正忙或无法独占，延至整盘抓轨前或下次插盘再检查"
+        val generation = playback.speedSnapshot()?.generation ?: return unavailable
+        val request = IdleRequest(toc, generation, choice.revision)
+        val started = !driveOccupied && playback.state() == CdPlayer.STATE_READY &&
+            sessionOwner?.get()?.requestIdleSession(this, toc, choice.revision) { proof ->
+                if (idleRequest !== request) return@requestIdleSession
+                val resume = request.resume
+                request.resume = null
+                idleRequest = null
+                if (destroyed || direct.access()?.revision != choice.revision || albumSession.toc !== toc ||
+                    playback.toc() !== toc || playback.speedSnapshot()?.generation != generation) return@requestIdleSession
+                if (proof == SessionProof.SINGLE) ctdbMediaChanged(toc)
+                else if (visible) presentation.toast("CTDB：无法确认单区段光盘，本次仅本地校验")
+                if (proof != SessionProof.STALE) resume?.invoke()
+            } == true
+        if (started) {
+            cancelDeferredStart()
+            idleRequest = request
+        }
+        return if (started) null else unavailable
     }
 
     fun appliedOptions() {
-        presentation.toast(context.getString(R.string.toast_job_set_fmt, options.jobLine(context)))
+        presentation.toast(tryIdleSession() ?: context.getString(R.string.toast_job_set_fmt, options.jobLine(context)))
     }
 
     fun cancelledSettings() {
@@ -333,6 +519,7 @@ class RipCoordinator(
 
     /** Stop consumes only a rip-mode action; ordinary playback stop remains with playback. */
     fun stopPressed(): Boolean {
+        cancelDeferredStart()
         if (ripping) {
             abort()
             return true
@@ -354,6 +541,7 @@ class RipCoordinator(
         if (!visible || destroyed || ripping || !ripMode || !albumSession.discPresent) {
             return
         }
+        if (deferUntilSessionEnds(::begin)) return
         if (!beforeBegin()) return
         startAllowed = true
         pendingStart = captureStart()
@@ -390,6 +578,9 @@ class RipCoordinator(
             presentation.toast(context.getString(R.string.rip_speed_changed))
             return
         }
+        // A restore can start a probe while the permission dialog is open. Resume
+        // here, not through begin(), so the grant is never requested twice.
+        if (deferUntilSessionEnds(::startWithDelay)) return
         val request = ++startGeneration
         val state = playback.state()
         if (state == null || playback.toc() == null || playback.driveForRip() == null) {
@@ -433,7 +624,7 @@ class RipCoordinator(
                 output.close()
                 return@borrowDriveForRipAsync
             }
-            val currentJob = Job(toc, options, drive)
+            val currentJob = Job(toc, options, drive, playback.speedSnapshot()?.generation)
             rows().forEachIndexed { index, row ->
                 currentJob.picks[index] = row.pick
                 currentJob.savedCodecs[index] = row.savedCodec
@@ -449,8 +640,28 @@ class RipCoordinator(
             engine!!.setCompressLevel(options.compression)
             engine!!.setExtractionMode(currentJob.options.mode)
             engine!!.setPublicationPolicy(org.open2352.player.rip.secure.PublicationPolicy.AllowLocalConsistency)
-            val mediaGeneration = playback.speedSnapshot()?.generation ?: request
+            val installedGeneration = currentJob.installedGeneration
+            val mediaGeneration = installedGeneration ?: request
             currentJob.mediaGeneration = mediaGeneration
+            val settings = currentJob.options
+            ctdbMediaChanged(toc)
+            var sessionProbe: CtdbPrefetch.Preflight? = null
+            if (settings.verificationEnabled && (settings.accurateRipEnabled || settings.ctdbEnabled)) {
+                try {
+                    engine!!.setVerificationCapture(
+                        org.open2352.player.rip.verification.VerificationJobStore(context.noBackupFilesDir),
+                        mediaGeneration, settings.accurateRipEnabled, settings.ctdbEnabled, settings.driveOffsetFrames)
+                    if (settings.ctdbEnabled && lastPicks?.size == toc.trackCount()) {
+                        val proven = prefetch.capture(settings.ctdbDirect)
+                        if (proven == null && installedGeneration != null) {
+                            sessionProbe = prefetch.preparePreflight(settings.ctdbDirect, toc, installedGeneration)
+                        }
+                        engine!!.setCtdbHandoff(proven ?: sessionProbe?.handoff)
+                    }
+                } catch (_: java.io.IOException) {
+                    presentation.toast("无法初始化校验暂存，继续原始抓轨")
+                }
+            }
             // Capture only on the exclusive worker, then pass the same immutable snapshot to JNI.
             var evaluation: org.open2352.player.rip.secure.CacheEvaluationBinding? = null
             val taskBudget = org.open2352.player.rip.secure.NativeTaskBudget()
@@ -459,10 +670,19 @@ class RipCoordinator(
             val probeExtents = toc.tracks.mapIndexedNotNull { index, track ->
                 if (track.audio) org.open2352.player.rip.secure.CacheProbeExtent(track.startLba, track.endLba, index) else null
             }.toList()
+            // Independent of cache qualification: fast whole-disc capture has the same
+            // exclusive loan. A cancelled request is not evidence of a different medium.
+            sessionProbe?.let { probe ->
+                worker.setSessionPreflight {
+                    probe.run(drive) {
+                        if (worker.isCancelled()) throw ScsiException("Session probe cancelled", fault = ScsiFault.CANCELLED)
+                        sameLoanMedium(currentJob)
+                    }
+                }
+            }
             engine!!.setSecurePreflight {
                 if (worker.isCancelled()) return@setSecurePreflight org.open2352.player.rip.secure.TrackQualityReport(2, 12, 0, 0, 1)
-                if (playback.toc() !== toc || playback.driveForRip() !== drive ||
-                    (playback.speedSnapshot()?.generation ?: request) != mediaGeneration)
+                if (!sameLoanMedium(currentJob))
                     return@setSecurePreflight org.open2352.player.rip.secure.TrackQualityReport(2, 17, 0, 0, 1)
                 evaluation = cacheEvaluations.evaluate(org.open2352.player.rip.secure.CacheEvaluationRequest(
                     drive, mediaGeneration, probeExtents, taskBudget,
@@ -470,15 +690,14 @@ class RipCoordinator(
                         playback.speedSnapshot()?.generation ?: request else -1L }, worker::isCancelled))
                 evaluation?.localProbe?.let(worker::recordCacheProbe)
                 if (evaluation?.localProbe?.assessment?.termination in listOf(8, 10, 11, 17))
-                    mainHandler.post { playback.invalidateRipMedia(drive) }
-                if (playback.toc() !== toc || playback.driveForRip() !== drive ||
-                    (playback.speedSnapshot()?.generation ?: request) != mediaGeneration)
+                    mainHandler.post { invalidateLoan(currentJob) }
+                if (!sameLoanMedium(currentJob))
                     org.open2352.player.rip.secure.TrackQualityReport(2, 17, 0, 0, 1)
                 else evaluation?.preflight(mediaGeneration, org.open2352.player.rip.secure.PublicationPolicy.AllowLocalConsistency)
                     ?: if (evaluation == null) org.open2352.player.rip.secure.TrackQualityReport(2, 0, 0, 0, 1) else null
             }
             val comparison = currentJob.options.mode == org.open2352.player.rip.secure.ExtractionMode.ComparisonUnverified
-            blockedMessage = if (comparison) context.getString(R.string.rip_mode_comparison) else null
+            blockedMessage = if (comparison) context.getString(R.string.rip_mode_comparison_detail) else null
             presentation.blockedStatus(blockedMessage)
             engine!!.setSecureReaderFactory { begin, end ->
                 val currentGeneration = {
@@ -506,12 +725,10 @@ class RipCoordinator(
             accepts(candidate) // Quality remains in persistent status and worker diagnostics, not toasts.
         }
         override fun onJobResult(result: org.open2352.player.rip.RipJobResult) {
-            if (accepts(candidate)) candidate.result = result
+            // Keep the handoff on the originating job even if the UI is now displaying another disc.
+            candidate.result = result
         }
-        override fun onMediaInvalidated() {
-            // Even a presentation-cancelled job must invalidate its own loan, never a replacement.
-            playback.invalidateRipMedia(candidate.drive)
-        }
+        override fun onMediaInvalidated() = invalidateLoan(candidate)
         override fun onWarning(message: String?) {
             if (accepts(candidate) && visible) {
                 presentation.toast(message)
@@ -583,6 +800,14 @@ class RipCoordinator(
             candidate.terminal = true
             synchronized(borrowedDrives) { borrowedDrives.remove(candidate.drive) }
             playback.releaseRipDrive(candidate.drive)
+            candidate.result?.verificationJobId?.let { id ->
+                verificationMedia = playback.speedSnapshot()?.takeIf { snapshot ->
+                    refreshCurrent && !candidate.cancelRequested && !summary.cancelled &&
+                        snapshot.generation == candidate.installedGeneration && albumSession.toc === candidate.toc &&
+                        sameLoanMedium(candidate)
+                }?.let { VerificationMedia(id, candidate.toc, candidate.drive, it) }
+                org.open2352.player.rip.verification.jobs.VerificationJobs.enqueue(context, id)
+            }
             if (job === candidate) {
                 job = null
                 engine = null
@@ -670,6 +895,7 @@ class RipCoordinator(
 
     /** Session cancellation is silent, unlike stop, but must clear active row progress. */
     fun cancelSession() {
+        ctdbMediaChanged(null)
         startAllowed = false
         startGeneration++
         cancelWorker()
@@ -685,7 +911,9 @@ class RipCoordinator(
     /** Cancel only this Activity's rip engine, never its service-owned playback engine. */
     fun onDestroyed() {
         destroyed = true
+        ctdbMediaChanged(null)
         visible = false
+        cancelDeferredStart()
         startAllowed = false
         startGeneration++
         cancelWorker()

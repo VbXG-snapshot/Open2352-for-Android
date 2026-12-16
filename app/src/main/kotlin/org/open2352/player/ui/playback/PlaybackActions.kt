@@ -158,16 +158,20 @@ class PlaybackActions(
         when (player.state) {
             CdPlayer.STATE_PLAYING -> playback.pause()
             CdPlayer.STATE_PAUSED -> playback.resume()
-            else -> playback.play()
+            else -> startPlayback(playback::play)
         }
     }
 
+    private fun startPlayback(command: () -> Unit) {
+        if (!rip.deferUntilSessionEnds { if (guardDrive()) command() }) command()
+    }
+
     fun previousPressed() {
-        if (guardDrive() && playback.readPlayback() != null) playback.previous()
+        if (guardDrive() && playback.readPlayback() != null) startPlayback(playback::previous)
     }
 
     fun nextPressed() {
-        if (guardDrive() && playback.readPlayback() != null) playback.next()
+        if (guardDrive() && playback.readPlayback() != null) startPlayback(playback::next)
     }
 
     fun rowPressed(index: Int) {
@@ -176,7 +180,7 @@ class PlaybackActions(
             rip.togglePick(index)
             return
         }
-        if (guardDrive() && playback.readPlayback() != null) playback.playTrack(index)
+        if (guardDrive() && playback.readPlayback() != null) startPlayback { playback.playTrack(index) }
     }
 
     fun pickPressed(index: Int) {
@@ -224,6 +228,7 @@ class PlaybackActions(
         }
         val player = playback.readPlayback() ?: return
         ejecting = true
+        rip.ctdbMediaChanged(null)
         applyState(player.state)
         playback.eject()
         // Preserve 1.5s fallback, including delivery after destroy or against a later disc.
@@ -323,6 +328,7 @@ class PlaybackActions(
         album.clearCustomCover()
         cards.closeEditor()
         album.onTrackList(toc)
+        rip.ctdbMediaChanged(toc)
         ejecting = false
         connecting = false
         screen.resetMetaViews()
@@ -353,6 +359,7 @@ class PlaybackActions(
     }
 
     private fun resetDiscViews() {
+        rip.ctdbMediaChanged(null)
         album.clearCustomCover()
         cards.closeEditor()
         positionSec = 0
@@ -413,6 +420,7 @@ class PlaybackActions(
     fun refreshFromService() {
         val player = playback.restorationPlayback()
         if (player == null) {
+            rip.ctdbMediaChanged(null)
             applyState(CdPlayer.STATE_IDLE)
             return
         }
@@ -434,6 +442,7 @@ class PlaybackActions(
             screen.rebuildRows(album.toc, album.meta)
             requestMetadata(toc)
         }
+        rip.ctdbMediaChanged(toc)
         // A retained same-disc session can bind after this new screen was assembled empty.
         // Do not rebuild projections already populated by track-list/metadata/restoration delivery.
         if (toc != null && album.toc === toc && !screen.hasRowsFor(toc)) restoreAlbumViews()
