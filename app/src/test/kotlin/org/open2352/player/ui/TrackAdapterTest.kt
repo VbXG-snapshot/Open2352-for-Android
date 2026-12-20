@@ -18,6 +18,14 @@ import java.time.Duration
 class TrackAdapterTest {
     @Before fun theme() { RuntimeEnvironment.getApplication().setTheme(R.style.Theme_Open2352) }
 
+    @Test fun progressWithoutACoverUsesTheActiveTheme() {
+        val app = RuntimeEnvironment.getApplication()
+        val adapter = TrackAdapter(app, listOf(TrackAdapter.Row().apply { frac = .5f }), null)
+        val row = adapter.getView(0, null, null)
+        assertEquals(ThemeUtils.themeColor(app, android.R.attr.colorAccent),
+            row.findViewById<TextView>(R.id.track_dur).currentTextColor)
+    }
+
     @Test fun mixedFontsSurviveRowRecyclingAndCurrentWeightChanges() {
         val app = RuntimeEnvironment.getApplication()
         Fonts.init(app)

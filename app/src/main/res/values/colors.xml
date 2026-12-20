@@ -28,12 +28,12 @@
     <color name="c_gesture_light">#47131A22</color>
     <color name="c_well_light">#E6E9EC</color>
 
-    <!-- 操作控件不跟随封面或系统强调色。 -->
-    <color name="c_action_dark">#D7D9DD</color>
-    <color name="c_action_light">#34383F</color>
+    <!-- 无可用封面色时的主题强调色；交互控件共用当前强调色，不单独指定绿色。 -->
+    <color name="c_action_dark">#94BBDD</color>
+    <color name="c_action_light">#0F4C81</color>
     <color name="c_amber">#E1B75C</color>
 
-    <!-- 播放键缺省（无封面时），oklch(82% 0.008 255) / oklch(18% 0.015 255) -->
+    <!-- 旧播放键资源；无封面时使用当前主题的 colorAccent，不回退到这组灰色。 -->
     <color name="c_play_default">#C1C4C9</color>
     <color name="c_play_ink_default">#0D1218</color>
     <!-- 复选框勾缺省色，oklch(18% 0.02 45) -->

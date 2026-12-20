@@ -20,12 +20,10 @@ open class PlayPauseButton @JvmOverloads constructor(context: Context, attrs: At
     private val textPaint = Paint(Paint.ANTI_ALIAS_FLAG)
     private val path = Path()
     private val rect = RectF()
-    private var playColor = resources.getColor(R.color.c_play_default)
-    private var inkColor = resources.getColor(R.color.c_play_ink_default)
-    private val ripColor = ThemeUtils.themeColor(context, android.R.attr.colorAccent)
-    private var holdBg = resources.getColor(R.color.c_hold_bg)
-    private var holdFg = resources.getColor(R.color.c_hold_fg)
-    private var iconColor = 0xFF000000.toInt()
+    private var playColor = ThemeUtils.themeColor(context, android.R.attr.colorAccent)
+    private var inkColor = CoverColor.inkFor(playColor)
+    private val holdBg = resources.getColor(R.color.c_hold_bg)
+    private val holdFg = resources.getColor(R.color.c_hold_fg)
     private var morphT = 0f
     private var morphAnim: ValueAnimator? = null
     private var ripMode = false
@@ -46,11 +44,6 @@ open class PlayPauseButton @JvmOverloads constructor(context: Context, attrs: At
     open fun setPlayColors(play: Int, ink: Int) {
         playColor = play
         inkColor = ink
-        invalidate()
-    }
-
-    open fun setIconColor(color: Int) {
-        iconColor = color
         invalidate()
     }
 
@@ -161,17 +154,13 @@ open class PlayPauseButton @JvmOverloads constructor(context: Context, attrs: At
         val w = width
         val h = height
         rect.set(0f, 0f, w.toFloat(), h.toFloat())
-        paint.color = when {
-            hold -> holdBg
-            ripMode -> ripColor
-            else -> playColor
-        }
+        paint.color = if (ripMode && hold) holdBg else playColor
         canvas.drawRoundRect(rect, h / 2f, h / 2f, paint)
         if (labelAlpha > 0.001f) {
             // Inflation precedes Fonts.init; resolve the cached face when it is actually drawn.
             textPaint.typeface = Fonts.cjk(700)
             textPaint.isFakeBoldText = textPaint.typeface == null || android.os.Build.VERSION.SDK_INT < 26
-            textPaint.color = if (hold) holdFg else iconColor
+            textPaint.color = if (ripMode && hold) holdFg else inkColor
             textPaint.alpha = Math.round(labelAlpha * 255)
             val fm = textPaint.fontMetrics
             val ty = h / 2f - (fm.ascent + fm.descent) / 2f
@@ -206,7 +195,7 @@ open class PlayPauseButton @JvmOverloads constructor(context: Context, attrs: At
         path.close()
         val bi = base / 8
         val opacity = op[bi] + (op[j] - op[bi]) * f
-        paint.color = iconColor
+        paint.color = inkColor
         paint.alpha = Math.round(Math.max(0f, Math.min(1f, opacity)) * iconAlpha * 255)
         canvas.drawPath(path, paint)
         paint.alpha = 255

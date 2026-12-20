@@ -7,7 +7,24 @@ import org.junit.Rule
 import org.junit.rules.TemporaryFolder
 import org.open2352.player.rip.secure.VerificationTrack
 import java.io.IOException
+import java.nio.file.Files
+import java.nio.file.attribute.AclEntry
+import java.nio.file.attribute.AclEntryPermission
+import java.nio.file.attribute.AclEntryType
+import java.nio.file.attribute.AclFileAttributeView
 import java.util.concurrent.CancellationException
+
+/** Create the old envelope independently of the production codec. No retired algorithm is needed. */
+internal fun java.io.File.bindHistoricalCheckpoint(expired: Boolean = false) {
+    val body = readBytes().let { it.copyOf(it.size - 32) } + ByteArray(32) { 7 }
+    java.nio.ByteBuffer.wrap(body).apply {
+        putInt(2)
+        val length = int
+        position(position() + length)
+        if (expired) putLong(1L)
+    }
+    writeBytes(body + java.security.MessageDigest.getInstance("SHA-256").digest(body))
+}
 
 class VerificationJobStoreTest {
     @get:Rule val temp = TemporaryFolder()
@@ -126,36 +143,94 @@ class VerificationJobStoreTest {
         }
     }
 
-    @Test fun overlappingLeaseWritersCannotReplaceAnotherOwnersBinding() {
+    @Test fun retiredEnvelopeCannotBeUpgradedOrSilentlyRewrittenByOverlappingReaders() {
         val id = ready()
-        val first = store.acquire(id)!!
-        val second = store.acquire(id)!!
-        val start = java.util.concurrent.CountDownLatch(1)
-        val pool = java.util.concurrent.Executors.newFixedThreadPool(2)
-        try {
-            val attempts = listOf(first, second).mapIndexed { i, lease ->
-                pool.submit<ByteArray?> {
-                    start.await()
-                    try { lease.accurateRipBinding(ByteArray(32) { (i + 1).toByte() }) }
-                    catch (_: IllegalArgumentException) { null }
-                }
+        val file = temp.root.resolve("verification-jobs/$id/checkpoint")
+        assertEquals(1, java.nio.ByteBuffer.wrap(file.readBytes()).int)
+        file.bindHistoricalCheckpoint()
+        val original = file.readBytes()
+        store.acquire(id)!!.use { first ->
+            store.acquire(id)!!.use { second ->
+                assertFalse(first.javaClass.declaredMethods.any { it.name.startsWith("accurateRipBinding") })
+                assertTrue(store.cleanup(Long.MAX_VALUE).isEmpty())
+                assertEquals(first.metadata, second.metadata)
+                assertArrayEquals(original, file.readBytes())
             }
-            start.countDown()
-            val winner = attempts.mapNotNull { it.get(5, java.util.concurrent.TimeUnit.SECONDS) }.single()
-            for (lease in listOf(first, second)) {
-                assertArrayEquals(winner, lease.accurateRipBinding())
-                assertArrayEquals(winner, lease.accurateRipBinding(winner.copyOf()))
-                assertThrows(IllegalArgumentException::class.java) { lease.accurateRipBinding(ByteArray(32)) }
-            }
-            assertTrue(store.cleanup(Long.MAX_VALUE).isEmpty())
-            store.acquire(id)!!.use { assertArrayEquals(winner, it.accurateRipBinding()) }
-        } finally {
-            pool.shutdownNow()
-            first.close()
-            second.close()
         }
-        assertThrows(IllegalStateException::class.java) { first.accurateRipBinding() }
         assertTrue(store.delete(id))
+    }
+
+    @Test fun damagedAndExpiredHistoricalCheckpointsNeverRestoreOrRemovePublishedAudio() {
+        val output = temp.newFile("published.wav").apply { writeBytes(bytes) }
+        for (expired in listOf(false, true)) {
+            val id = store.begin(listOf(one)).use {
+                it.beginTrack(one.number); it.write(bytes); it.published(output.path, "local"); it.commit("old")
+            }
+            val file = temp.root.resolve("verification-jobs/$id/checkpoint")
+            file.bindHistoricalCheckpoint(expired)
+            if (!expired) file.writeBytes(file.readBytes().apply { this[size - 33]++ })
+            assertNull(store.acquire(id))
+            assertTrue(store.restore().isEmpty())
+            assertEquals(mapOf(id to true), store.cleanup())
+            assertArrayEquals(bytes, output.readBytes())
+        }
+    }
+
+    @Test fun failedVetoCreationBlocksLiveJobsButCannotPreventExpiry() {
+        // A directory ACL can forbid creation without also forbidding deletion (unlike chmod).
+        org.junit.Assume.assumeTrue(Files.getFileStore(temp.root.toPath()).supportsFileAttributeView(AclFileAttributeView::class.java))
+        for (v2 in listOf(true, false)) {
+            val id = ready()
+            val dir = temp.root.resolve("verification-jobs/$id")
+            val checkpoint = dir.resolve("checkpoint")
+            val expiry = store.acquire(id)!!.use { lease ->
+                if (v2) checkpoint.bindHistoricalCheckpoint() else dir.resolve("ar-binding").writeText("torn")
+                val acl = Files.getFileAttributeView(dir.toPath(), AclFileAttributeView::class.java)
+                val denyCreate = AclEntry.newBuilder().setType(AclEntryType.DENY).setPrincipal(acl.owner)
+                    .setPermissions(AclEntryPermission.ADD_FILE).build()
+                acl.acl = listOf(denyCreate) + acl.acl
+                assertTrue(store.cleanup(lease.expiresAtMillis, verifyPcm = false).isEmpty())
+                assertFalse(lease.canProcessIndependently())
+                lease.expiresAtMillis
+            }
+            val original = checkpoint.readBytes()
+            assertThrows(IOException::class.java) { store.acquire(id)?.close() }
+            assertEquals(mapOf(id to false), store.cleanup(expiry - 1, verifyPcm = false))
+            assertFalse(dir.resolve("independent-verification-required").exists())
+            assertArrayEquals(original, checkpoint.readBytes())
+            assertArrayEquals(bytes, dir.resolve("3.pcm").readBytes())
+            assertEquals(mapOf(id to true), store.cleanup(expiry, verifyPcm = false))
+            assertFalse(dir.exists())
+        }
+    }
+
+    @Test fun anotherJobsExpiredCheckpointCannotAuthorizeDeletion() {
+        val other = ready()
+        val id = ready()
+        val dir = temp.root.resolve("verification-jobs/$id")
+        val checkpoint = dir.resolve("checkpoint")
+        temp.root.resolve("verification-jobs/$other/checkpoint").copyTo(checkpoint, overwrite = true)
+        checkpoint.bindHistoricalCheckpoint(expired = true)
+        assertEquals(mapOf(id to false), store.cleanup(verifyPcm = false))
+        assertFalse(dir.resolve("independent-verification-required").exists())
+        assertArrayEquals(bytes, dir.resolve("3.pcm").readBytes())
+        store.acquire(other)!!.close()
+    }
+
+    @Test fun expiredBindingNeedsNoVetoEvenWhenPublicationBlocksDeletion() {
+        val id = ready()
+        val dir = temp.root.resolve("verification-jobs/$id")
+        dir.resolve("checkpoint").bindHistoricalCheckpoint(expired = true)
+        val stage = dir.resolve("repair-pcm").apply { mkdir() }
+        val reservation = stage.resolve("legacy").apply { writeText("unresolved") }
+        val report = temp.newFolder("verification-reports").resolve("1_$id.txt").apply { writeText("original") }
+        assertNull(store.acquire(id))
+        assertEquals(mapOf(id to false), store.cleanup())
+        assertFalse(dir.resolve("independent-verification-required").exists())
+        assertArrayEquals(bytes, dir.resolve("3.pcm").readBytes())
+        assertTrue(reservation.delete())
+        assertEquals(mapOf(id to true), store.cleanup())
+        assertEquals("original", report.readText())
     }
 
     @Test fun cancellationDuringRestoreReleasesPinWithoutDeletingEvidence() {

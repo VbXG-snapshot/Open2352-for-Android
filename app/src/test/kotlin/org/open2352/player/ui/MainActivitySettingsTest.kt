@@ -1,22 +1,26 @@
 package org.open2352.player.ui
 
 import android.Manifest
+import android.content.DialogInterface
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.drawable.BitmapDrawable
+import android.graphics.drawable.Drawable
 import android.os.Bundle
 import android.os.Looper
 import android.view.View
 import android.widget.ImageView
 import android.widget.LinearLayout
 import android.widget.ScrollView
+import android.widget.TextView
 import org.junit.Assert.*
 import org.junit.Test
 import org.junit.runner.RunWith
 import org.open2352.player.R
 import org.open2352.player.meta.AlbumMeta
-import org.open2352.player.rip.verification.ctdb.CtdbDirectChoice
+import org.open2352.player.rip.verification.ctdb.fixtureChoice
 import org.open2352.player.rip.verification.ctdb.CtdbDirectConsent
 import org.open2352.player.rip.verification.ctdb.CtdbLocalChoices
 import org.open2352.player.rip.verification.ctdb.CtdbLookupRepository
@@ -31,6 +35,7 @@ import org.robolectric.RuntimeEnvironment
 import org.robolectric.Shadows
 import org.robolectric.annotation.Config
 import org.robolectric.annotation.LooperMode
+import org.robolectric.shadows.ShadowAlertDialog
 import java.util.concurrent.TimeUnit
 
 @RunWith(RobolectricTestRunner::class)
@@ -117,7 +122,7 @@ class MainActivitySettingsTest : MainActivityFixture() {
     @Test fun placeholderMetadataArtWinsAcrossThemeChanges() {
         ThemeUtils.saveMode(RuntimeEnvironment.getApplication(), ThemeUtils.MODE_DARK)
         launch(true); bind(); forceVeilPlaceholder()
-        val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
+        val bitmap = artwork(Color.GREEN)
         val art = java.io.ByteArrayOutputStream().also {
             assertTrue(bitmap.compress(Bitmap.CompressFormat.PNG, 100, it))
         }.toByteArray()
@@ -130,15 +135,144 @@ class MainActivitySettingsTest : MainActivityFixture() {
             val displayed = activity.findViewById<ImageView>(R.id.cover).drawable as BitmapDrawable
             assertTrue("Metadata bitmap must stay ahead of the placeholder", bitmap.sameAs(displayed.bitmap))
             assertEquals("Real artwork", text(R.id.app_title))
+            val accent = placeholderScreen().appearance.colors.accent
+            assertTrue(Color.green(accent) > maxOf(Color.red(accent), Color.blue(accent)))
+            assertAccent(accent)
         }
         assertArtwork()
+        val dark = placeholderScreen().appearance.colors
         for (position in listOf(0, 1)) {
             selectPlaceholderTheme(position)
             assertArtwork()
+            if (position == 0) assertNotEquals(dark.accent, placeholderScreen().appearance.colors.accent)
+            else assertEquals(dark, placeholderScreen().appearance.colors)
             repeat(3) { bind(); assertArtwork() }
         }
         assertEquals(1, callbacks.size)
+        val default = ThemeUtils.themeColor(activity, android.R.attr.colorAccent)
+        toc = twoTrackDisc()
+        service.onTrackList(toc)
+        assertAccent(default)
+        val screen = placeholderScreen()
+        screen.showCover(artwork(Color.RED))
+        val red = screen.appearance.colors.accent
+        assertNotEquals(default, red)
+        assertNotEquals(dark.accent, red)
+        assertAccent(red)
+        val gray = artwork(Color.GRAY)
+        screen.showCover(gray)
+        assertAccent(default)
+        assertSame(gray, (activity.findViewById<ImageView>(R.id.cover).drawable as BitmapDrawable).bitmap)
+        screen.showCover(bitmap)
+        assertAccent(dark.accent)
+        service.onTrackList(null)
+        assertAccent(default)
         bitmap.recycle()
+    }
+
+    @Test fun accentRepaintsRipIconPickAllPartialAndRecycledRows() {
+        ThemeUtils.saveMode(RuntimeEnvironment.getApplication(), ThemeUtils.MODE_DARK)
+        toc = twoTrackDisc()
+        launch(true); bind()
+        val screen = placeholderScreen()
+        screen.showCover(artwork(Color.GREEN))
+        openSettings()
+        val (accent, ink) = screen.appearance.colors
+        paints(activity.findViewById<ImageView>(R.id.rip_icon).drawable, accent)
+        paints(activity.findViewById<View>(R.id.pick_all_box).background, accent)
+        paints(activity.findViewById<ImageView>(R.id.pick_all_check).drawable, ink)
+        val adapter = list().adapter
+        val row = adapter.getView(0, null, list())
+        row.findViewById<View>(R.id.track_pick).performClick()
+        screen.rows[1].frac = .5f
+        screen.showCover(artwork(Color.RED))
+        val next = screen.appearance.colors
+        assertNotEquals(accent, next.accent)
+        paints(activity.findViewById<ImageView>(R.id.rip_icon).drawable, next.accent)
+        paints(activity.findViewById<View>(R.id.pick_all_box).background, next.accent)
+        val dash = activity.findViewById<View>(R.id.pick_all_dash)
+        assertEquals(View.VISIBLE, dash.visibility)
+        paints(dash.background, next.ink)
+        adapter.getView(1, row, list())
+        paints(row.findViewById<View>(R.id.track_box).background, next.accent)
+        paints(row.findViewById<ImageView>(R.id.track_check).drawable, next.ink)
+        assertEquals(next.accent, row.findViewById<TextView>(R.id.track_dur).currentTextColor)
+        val bar = row.findViewById<BarView>(R.id.track_bar)
+        assertTrue(next.accent in rendered { bar.layout(0, 0, 240, 24); bar.draw(it) })
+        adapter.getView(0, row, list())
+        assertEquals(View.GONE, row.findViewById<View>(R.id.track_check).visibility)
+        paints(row.findViewById<View>(R.id.track_box).background, ThemeUtils.themeColor(activity, R.attr.cCheck))
+        assertEquals(ThemeUtils.themeColor(activity, R.attr.cMuted), row.findViewById<TextView>(R.id.track_dur).currentTextColor)
+        click(R.id.btn_stop)
+        val icon = activity.findViewById<ImageView>(R.id.rip_icon)
+        val inactive = ThemeUtils.themeColor(activity, R.attr.cFg)
+        paints(icon.drawable, inactive)
+        openSettings()
+        screen.cancelledRipMode()
+        paints(icon.drawable, inactive)
+    }
+
+    @Test fun accentUpdatesVisibleMetadataAndAudioButtonsWithoutReplacingOrDismissingDialogs() {
+        ThemeUtils.saveMode(RuntimeEnvironment.getApplication(), ThemeUtils.MODE_DARK)
+        launch(true); bind()
+        val screen = placeholderScreen()
+        callbacks[0].onError("metadata failure")
+        val report = ShadowAlertDialog.getLatestAlertDialog()
+        screen.showCover(artwork(Color.GREEN))
+        val green = screen.appearance.colors.accent
+        for (which in listOf(DialogInterface.BUTTON_POSITIVE, DialogInterface.BUTTON_NEGATIVE, DialogInterface.BUTTON_NEUTRAL)) {
+            assertEquals(green, report.getButton(which).currentTextColor)
+        }
+        assertTrue(report.isShowing)
+        report.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertNull(albumSession().pendingReport)
+        val actions = MainActivity::class.java.getDeclaredField("actions").apply { isAccessible = true }
+            .get(activity) as org.open2352.player.ui.playback.PlaybackActions
+        actions.audioErrorSummary(3, 2)
+        val audio = ShadowAlertDialog.getLatestAlertDialog()
+        val ok = audio.getButton(DialogInterface.BUTTON_POSITIVE)
+        assertEquals(green, ok.currentTextColor)
+        screen.resetMetaViews()
+        assertEquals(ThemeUtils.themeColor(activity, android.R.attr.colorAccent), ok.currentTextColor)
+        assertTrue(audio.isShowing)
+        ok.performClick()
+        Shadows.shadowOf(Looper.getMainLooper()).idle()
+        assertFalse(audio.isShowing)
+    }
+
+    private fun artwork(color: Int) = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply { eraseColor(color) }
+
+    private fun assertAccent(expected: Int) {
+        val colors = placeholderScreen().appearance.colors
+        assertEquals(expected, colors.accent)
+        val play = activity.findViewById<PlayPauseButton>(R.id.btn_play)
+        assertEquals(expected, play.getPlayColor())
+        assertEquals(colors.ink, play.getInkColor())
+        for (id in listOf(R.id.rip_back, R.id.rip_apply, R.id.rip_confirm, R.id.rip_verification_history,
+                R.id.settings_verification_history, R.id.about_back, R.id.edit_cover, R.id.edit_save)) {
+            assertEquals(activity.resources.getResourceEntryName(id), expected,
+                activity.findViewById<TextView>(id).currentTextColor)
+        }
+        val seek = activity.findViewById<BarView>(R.id.seek_bar)
+        seek.setFraction(.5f)
+        assertTrue(expected in rendered { seek.layout(0, 0, 240, 24); seek.draw(it) })
+    }
+
+    private fun rendered(draw: (Canvas) -> Unit): IntArray {
+        val image = Bitmap.createBitmap(240, 48, Bitmap.Config.ARGB_8888)
+        draw(Canvas(image))
+        val pixels = IntArray(240 * 48)
+        image.getPixels(pixels, 0, 240, 0, 0, 240, 48)
+        image.recycle()
+        return pixels
+    }
+
+    private fun paints(drawable: Drawable, color: Int) {
+        val bounds = drawable.copyBounds()
+        val pixels = rendered { drawable.setBounds(0, 0, 48, 48); drawable.draw(it) }
+        drawable.bounds = bounds
+        assertTrue("Missing ${color.toUInt().toString(16)} in $drawable", color in pixels)
     }
 
     private fun placeholderScreen(): PlaybackScreen =
@@ -285,6 +419,7 @@ class MainActivitySettingsTest : MainActivityFixture() {
     }
 
     @Test fun verificationHistorySelectsCheckpointBeforeOpeningLocalDocument() {
+        ThemeUtils.saveMode(RuntimeEnvironment.getApplication(), ThemeUtils.MODE_DARK)
         launch(true); bind(); openSettings()
         val id = java.util.UUID.randomUUID().toString()
         val root = activity.noBackupFilesDir
@@ -295,11 +430,21 @@ class MainActivitySettingsTest : MainActivityFixture() {
         click(R.id.rip_verification_history)
         jobs.worker.submit {}.get(10, TimeUnit.SECONDS)
         settle()
-        val history = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
+        val history = ShadowAlertDialog.getLatestAlertDialog()
         assertNotNull("History should open even after window focus changes", history)
+        val screen = placeholderScreen()
+        screen.showCover(artwork(Color.GREEN))
+        assertEquals(screen.appearance.colors.accent, history.getButton(DialogInterface.BUTTON_NEGATIVE).currentTextColor)
         history.listView.performItemClick(null, 0, 0L)
-        val detail = org.robolectric.shadows.ShadowAlertDialog.getLatestAlertDialog()
-        detail.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick()
+        val detail = ShadowAlertDialog.getLatestAlertDialog()
+        assertEquals(screen.appearance.colors.accent, detail.getButton(DialogInterface.BUTTON_NEUTRAL).currentTextColor)
+        screen.showCover(artwork(Color.RED))
+        assertTrue(detail.isShowing)
+        val exports = ArrayList<View>()
+        detail.window!!.decorView.findViewsWithText(exports, "导出报告", View.FIND_VIEWS_WITH_TEXT)
+        assertEquals(screen.appearance.colors.accent, (exports.single() as TextView).currentTextColor)
+        assertEquals(screen.appearance.colors.accent, detail.getButton(DialogInterface.BUTTON_POSITIVE).currentTextColor)
+        detail.getButton(DialogInterface.BUTTON_POSITIVE).performClick()
         Shadows.shadowOf(Looper.getMainLooper()).idle()
         val pick = Shadows.shadowOf(activity).nextStartedActivityForResult
         assertEquals(android.content.Intent.ACTION_OPEN_DOCUMENT, pick.intent.action)
@@ -332,7 +477,7 @@ class MainActivitySettingsTest : MainActivityFixture() {
         val speed = org.open2352.player.engine.CdPlayer::class.java.getDeclaredField("speedSnapshot").apply { isAccessible = true }
         speed.set(service.getPlayer(), org.open2352.player.scsi.DriveSpeedSnapshot(9))
         coordinator.attachCtdb(consent) { fail("Old presentation retained") }
-        coordinator.commitOptions(RipOptions().linked(CtdbDirectChoice.confirmed(CtdbLocalChoices(false, false, false))))
+        coordinator.commitOptions(RipOptions().linked(fixtureChoice(CtdbLocalChoices(false, false))))
         val choice = coordinator.options.ctdbDirect!!
         val prefetch = RipCoordinator::class.java.getDeclaredField("prefetch").apply { isAccessible = true }
             .get(coordinator) as org.open2352.player.rip.verification.ctdb.CtdbPrefetch
@@ -363,7 +508,7 @@ class MainActivitySettingsTest : MainActivityFixture() {
         val consent = CtdbDirectConsent({ root }, true, true,
             CtdbLookupRepository(offlineClient { sends++; OfflineHttps(it) }, { pending.add(it) }), { it.run() }, { true })
         coordinator.attachCtdb(consent) { fail("Stale UI delivery") }
-        coordinator.commitOptions(RipOptions().linked(CtdbDirectChoice.confirmed(CtdbLocalChoices(false, false, false))))
+        coordinator.commitOptions(RipOptions().linked(fixtureChoice(CtdbLocalChoices(false, false))))
         val choice = coordinator.options.ctdbDirect!!
         val prefetch = RipCoordinator::class.java.getDeclaredField("prefetch").apply { isAccessible = true }
             .get(coordinator) as org.open2352.player.rip.verification.ctdb.CtdbPrefetch
@@ -394,7 +539,7 @@ class MainActivitySettingsTest : MainActivityFixture() {
         assertTrue(coordinator.requestSettings())
         var release: (() -> Unit)? = null
         Engine.idleProbe = { complete -> release = { complete(org.open2352.player.scsi.SessionProof.UNSUPPORTED) } }
-        coordinator.commitOptions(RipOptions().linked(CtdbDirectChoice.confirmed(CtdbLocalChoices(false, false, false))))
+        coordinator.commitOptions(RipOptions().linked(fixtureChoice(CtdbLocalChoices(false, false))))
         coordinator.appliedOptions()
         assertTrue(service.getPlayer()!!.sessionProbeBusy)
         return release!!
@@ -508,7 +653,7 @@ class MainActivitySettingsTest : MainActivityFixture() {
         val consent = CtdbDirectConsent({ activity.noBackupFilesDir }, true, true,
             CtdbLookupRepository(offlineClient { error("No permission to send") }, { fail() }), { it.run() })
         coordinator.attachCtdb(consent)
-        coordinator.commitOptions(RipOptions().linked(CtdbDirectChoice.confirmed(CtdbLocalChoices(false, false, false))))
+        coordinator.commitOptions(RipOptions().linked(fixtureChoice(CtdbLocalChoices(false, false))))
         coordinator.appliedOptions()
         settle()
         assertTrue(text(R.id.toast), text(R.id.toast).contains("整盘抓轨"))
@@ -544,11 +689,11 @@ class MainActivitySettingsTest : MainActivityFixture() {
             { it.run() }, trustedSession = { true })
         var callbacks = 0
         coordinator.attachCtdb(consent) { callbacks++ }
-        val local = RipOptions(verificationEnabled = true, accurateRipEnabled = false, ctdbEnabled = true)
+        val local = RipOptions(verificationEnabled = true, ctdbEnabled = true)
         coordinator.commitOptions(local)
         bind()
         assertTrue(pending.isEmpty())
-        val draft = local.linked(CtdbDirectChoice.confirmed(CtdbLocalChoices(true, false, true)))
+        val draft = local.linked(fixtureChoice(CtdbLocalChoices(true, true)))
         coordinator.commitOptions(draft)
         val granted = coordinator.options
         assertTrue(granted.ctdbDirect!!.revision > 0L)
@@ -578,46 +723,42 @@ class MainActivitySettingsTest : MainActivityFixture() {
         assertNull(consent.access())
     }
 
+    @Test @Config(sdk = [21, 22, 28]) fun upgradeNeverRestoresRetiredOptionsOrGrantsServiceAccess() {
+        val app = RuntimeEnvironment.getApplication()
+        app.getSharedPreferences("rip", 0).edit().putBoolean("accurateRipEnabled", true)
+            .putInt("driveOffsetFrames", -6).putBoolean("ctdbDirect", true).commit()
+        launch(true); bind(); openSettings()
+        val fields = RipOptions::class.java.declaredFields.map { it.name }
+        assertFalse(fields.toString(), fields.any { it == "accurateRipEnabled" || it == "driveOffsetFrames" })
+        val ids = R.id::class.java.declaredFields.map { it.name }
+        assertFalse(ids.any { it in listOf("rip_accuraterip", "rip_drive_offset", "rip_offset_label") })
+        assertFalse(activity.findViewById<android.widget.CheckBox>(R.id.rip_verification).isChecked)
+        assertEquals(View.GONE, activity.findViewById<View>(R.id.rip_ctdb_direct).visibility)
+        assertEquals(0, ripStarts)
+    }
+
     @Test fun verificationChoicesAreLocalOnlyAndCommitOnlyOnApply() {
         launch(true); bind(); openSettings()
         val card = activity.findViewById<View>(R.id.rip_card)
         val enabled = card.findViewById<android.widget.CheckBox>(R.id.rip_verification)
-        val ar = card.findViewById<android.widget.CheckBox>(R.id.rip_accuraterip)
         val ctdb = card.findViewById<android.widget.CheckBox>(R.id.rip_ctdb)
-        val offset = card.findViewById<android.widget.EditText>(R.id.rip_drive_offset)
         val privacy = text(R.id.rip_verification_privacy)
-        for (notice in listOf("仅在本地", "未获准", "不上传", "不提交")) assertTrue(privacy.contains(notice))
+        for (notice in listOf("仅在本地", "未获准", "不上传", "不提交", "自建", "CTDB XML")) assertTrue(privacy.contains(notice))
         assertFalse(enabled.isChecked)
-        assertTrue(ar.isChecked && ctdb.isChecked)
-        assertFalse(ar.isEnabled || ctdb.isEnabled || offset.isEnabled)
-        enabled.performClick(); ar.performClick(); offset.setText("-6")
+        assertTrue(ctdb.isChecked && !ctdb.isEnabled)
+        enabled.performClick(); ctdb.performClick()
         click(R.id.rip_back); settle(); openSettings()
         assertFalse(enabled.isChecked)
-        assertTrue(ar.isChecked && ctdb.isChecked)
-        assertEquals("", offset.text.toString())
-        enabled.performClick(); ctdb.performClick(); offset.setText("-12")
+        assertTrue(ctdb.isChecked)
+        enabled.performClick(); ctdb.performClick()
         choose(R.id.spin_format_btn, 0)
         click(R.id.rip_apply); settle(); openSettings()
-        assertTrue(enabled.isChecked && ar.isChecked && !ctdb.isChecked)
-        assertEquals("-12", offset.text.toString())
-        assertEquals(0, ripStarts)
-    }
-
-    @Test fun verificationOffsetRejectsOverflowAndKeepsZeroDistinctFromUnknown() {
-        launch(true); bind(); openSettings()
-        val card = activity.findViewById<View>(R.id.rip_card)
-        card.findViewById<android.widget.CheckBox>(R.id.rip_verification).performClick()
-        val offset = card.findViewById<android.widget.EditText>(R.id.rip_drive_offset)
-        offset.setText("2147483648")
-        click(R.id.rip_confirm); settle()
-        assertNotNull(offset.error)
-        assertEquals(0, ripStarts)
-        offset.setText("0")
+        assertTrue(enabled.isChecked && !ctdb.isChecked)
+        ctdb.performClick()
         click(R.id.rip_apply); settle(); openSettings()
-        assertEquals("0", offset.text.toString())
-        offset.setText("")
-        click(R.id.rip_apply); settle(); openSettings()
-        assertEquals("", offset.text.toString())
+        assertTrue(enabled.isChecked && ctdb.isChecked)
+        assertFalse(card.findViewById<android.widget.CheckBox>(R.id.rip_ctdb_direct).isChecked)
+        assertEquals(0, ripStarts)
     }
 
     @Test fun restoredVerificationDraftAndHistoryDoNotCommitOrStart() {
@@ -629,7 +770,7 @@ class MainActivitySettingsTest : MainActivityFixture() {
             activity.findViewById(R.id.rip_menu), activity.findViewById(R.id.rip_menu_items),
             { screen.appearance.colors }, { false }, { fail() }, { fail() }, { fail() }, { fail() },
             onVerificationHistory = { visits++ })
-        val draft = settings.options.copy(verificationEnabled = true, accurateRipEnabled = false, driveOffsetFrames = 6)
+        val draft = settings.options.copy(verificationEnabled = true, ctdbEnabled = false)
         settings.restoreDraft(draft, null); settle()
         val history = activity.findViewById<View>(R.id.rip_verification_history)
         assertEquals(View.VISIBLE, history.visibility)
@@ -637,7 +778,8 @@ class MainActivitySettingsTest : MainActivityFixture() {
         assertEquals(1, visits)
         assertEquals(draft, settings.captureDraft())
         assertFalse(settings.options.verificationEnabled)
-        assertNull(settings.options.driveOffsetFrames)
+        assertTrue(settings.options.ctdbEnabled)
+        assertNull(settings.options.ctdbDirect)
         assertEquals(0, ripStarts)
     }
 

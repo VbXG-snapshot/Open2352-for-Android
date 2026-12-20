@@ -211,28 +211,14 @@
             android:text="@string/rip_verification"
             android:textColor="?attr/cFg" />
 
-        <LinearLayout
+        <CheckBox
+            android:id="@+id/rip_ctdb"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="horizontal">
-            <CheckBox
-                android:id="@+id/rip_accuraterip"
-                android:layout_width="0dp"
-                android:layout_weight="1"
-                android:layout_height="wrap_content"
-                android:minHeight="48dp"
-                android:saveEnabled="false"
-                android:text="@string/rip_accuraterip"
-                android:textColor="?attr/cFg" />
-            <CheckBox
-                android:id="@+id/rip_ctdb"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:minHeight="48dp"
-                android:saveEnabled="false"
-                android:text="@string/rip_ctdb"
-                android:textColor="?attr/cFg" />
-        </LinearLayout>
+            android:minHeight="48dp"
+            android:saveEnabled="false"
+            android:text="@string/rip_ctdb"
+            android:textColor="?attr/cFg" />
 
         <CheckBox
             android:id="@+id/rip_ctdb_direct"
@@ -241,29 +227,11 @@
             android:minHeight="48dp"
             android:checked="false"
             android:enabled="false"
+            android:visibility="gone"
             android:saveEnabled="false"
             android:text="@string/rip_ctdb_direct"
             android:textColor="?attr/cFg" />
 
-        <TextView
-            android:id="@+id/rip_offset_label"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:labelFor="@+id/rip_drive_offset"
-            android:text="@string/rip_offset"
-            android:textColor="?attr/cMuted" />
-        <EditText
-            android:id="@id/rip_drive_offset"
-            android:layout_width="match_parent"
-            android:layout_height="wrap_content"
-            android:minHeight="48dp"
-            android:saveEnabled="false"
-            android:hint="@string/rip_offset_hint"
-            android:inputType="numberSigned"
-            android:imeOptions="actionDone"
-            android:textColor="?attr/cFg"
-            android:textColorHint="?attr/cMuted"
-            android:textSize="16sp" />
         <TextView
             android:id="@+id/rip_verification_privacy"
             android:layout_width="match_parent"

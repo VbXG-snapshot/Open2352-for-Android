@@ -11,7 +11,7 @@ import org.open2352.player.rip.verification.VerificationJobStore
 import java.io.File
 import java.util.concurrent.CancellationException
 
-private const val metadata = "v=1;generation=12;ar=true;ctdb=true;offset=-2;mode=SafeLocalConsistency;" +
+private const val metadata = "v=1;generation=12;ar=false;ctdb=true;offset=-2;mode=SafeLocalConsistency;" +
     "policy=AllowLocalConsistency;source=original;failed=0;layout=1:16:0|2:16:20|170:16:40"
 private const val quality = "quality=1, termination=0, reads=4, recoveries=0, reason=-1;" +
     "consistency=NoObservedDiscrepancy;observed=0;corrected=0"
@@ -30,7 +30,7 @@ internal fun capture(root: File, manifest: String = metadata, lastQuality: Strin
 }
 
 internal fun prepared(root: File, offset: Int = -2): Submission = checkNotNull(
-    SubmissionQueue(root).prepare(capture(root, metadata.replace("offset=-2", "offset=$offset")), ACCURATE_RIP))
+    SubmissionQueue(root).prepare(capture(root, metadata.replace("offset=-2", "offset=$offset")), CTDB))
 
 class SubmissionEvidenceTest {
     @get:Rule val folder = TemporaryFolder()
@@ -40,9 +40,29 @@ class SubmissionEvidenceTest {
     private val client = VerificationClient.mock(origin, { error("read credential") }, { 1L }) { error("sent") }
     private fun consent(op: Submission) = Consent.confirm(op, origin, 2L)
 
+    @Test fun boundCaptureNeverBecomesSimulatedSubmissionEvidence() {
+        val id = capture(root)
+        root.resolve("verification-jobs/$id/ar-binding").writeBytes(ByteArray(32))
+        assertNull(queue.prepare(id, CTDB))
+        assertTrue(queue.states().isEmpty())
+    }
+
+    @Test fun retiredQueueEntryCannotReuseEvenAValidCtdbKeyAndConsent() {
+        val op = checkNotNull(queue.prepare(capture(root), CTDB))
+        val marker = File(root, "verification-submissions/${op.key}")
+        marker.parentFile!!.mkdirs()
+        val text = "3\nPENDING\n${op.jobId}\nACCURATE_RIP\n${op.key}"
+        marker.writeText("$text\n${sha(text)}")
+        val restarted = SubmissionQueue(root)
+        assertEquals(SubmissionState.UNCERTAIN, restarted.states()[op.key])
+        assertNull(restarted.pending(op.key))
+        assertEquals(SubmissionState.UNCERTAIN, restarted.send(op.key, client, consent(op)))
+        assertEquals("$text\n${sha(text)}", marker.readText())
+    }
+
     @Test fun actualLayoutProtocolOffsetAndAllPcmBindStableEvidenceNotPathsOrJobIds() {
         val id = capture(root, selected = listOf(2, 1))
-        val op = checkNotNull(queue.prepare(id, ACCURATE_RIP))
+        val op = checkNotNull(queue.prepare(id, CTDB))
         assertEquals(listOf(0, 20, 40), op.disc.toc)
         assertEquals(-2, op.offset)
         assertFalse(op.body.contains("private-"))
@@ -50,28 +70,28 @@ class SubmissionEvidenceTest {
         val equivalent = prepared(root)
         assertEquals(op.key, equivalent.key)
         assertThrows(SecurityException::class.java) { queue.enqueue(equivalent, client, consent(op)) }
-        assertNotEquals(op.key, checkNotNull(queue.prepare(id, CTDB)).key)
+        assertTrue(op.body.contains("\"database\":\"CTDB\""))
         assertNotEquals(op.key, prepared(root, 0).key)
-        // First byte is outside both databases' checksum windows; full SHA-256 still binds it.
-        assertNotEquals(op.key, checkNotNull(queue.prepare(capture(root, firstByte = 3), ACCURATE_RIP)).key)
-        assertNotEquals(op.key, checkNotNull(queue.prepare(capture(root, lastQuality = quality.replace("reads=4", "reads=5")), ACCURATE_RIP)).key)
+        // First byte is outside the CTDB checksum window; full SHA-256 still binds it.
+        assertNotEquals(op.key, checkNotNull(queue.prepare(capture(root, firstByte = 3), CTDB)).key)
+        assertNotEquals(op.key, checkNotNull(queue.prepare(capture(root, lastQuality = quality.replace("reads=4", "reads=5")), CTDB)).key)
     }
 
     @Test fun onlyOriginalCompleteSelectedProtocolAndCanonicalManifestAreEligible() {
         for (bad in listOf("v=1" to "v=2", "original" to "derived", "original" to "repaired",
-            "failed=0" to "failed=1", "generation=12" to "generation=-1", "ar=true" to "ar=false",
+            "failed=0" to "failed=1", "generation=12" to "generation=-1", "ar=false" to "ar=true",
             "SafeLocalConsistency" to "FastReadOnly", "SafeLocalConsistency" to "ComparisonUnverified",
             "AllowLocalConsistency" to "other", "offset=-2" to "offset=unknown", "offset=-2" to "offset=+2",
-            "offset=-2" to "offset=100001", "offset=-2" to "offset=-2940", "2:16:20" to "2:16:19",
+            "offset=-2" to "offset=100001", "offset=-2" to "offset=-5881", "2:16:20" to "2:16:19",
             "170:16:40" to "170:16:41", "170:16:40" to "3:20:40|170:16:50", "1:16:0" to "1:0:0",
             "1:16:0" to "01:16:0", "1:16:0" to "1:+16:0")) {
-            assertNull(bad.toString(), queue.prepare(capture(root, metadata.replace(bad.first, bad.second)), ACCURATE_RIP))
+            assertNull(bad.toString(), queue.prepare(capture(root, metadata.replace(bad.first, bad.second)), CTDB))
         }
         for (manifest in listOf("original", "$metadata;source=original", "$metadata;parent=job", metadata.replace("generation=12;", ""))) {
-            assertNull(queue.prepare(capture(root, manifest), ACCURATE_RIP))
+            assertNull(queue.prepare(capture(root, manifest), CTDB))
         }
         assertNull(queue.prepare(capture(root, metadata.replace("ctdb=true", "ctdb=false")), CTDB))
-        assertNull(queue.prepare(capture(root, selected = listOf(1)), ACCURATE_RIP))
+        assertNull(queue.prepare(capture(root, selected = listOf(1)), CTDB))
         assertNull(queue.prepare(capture(root, published = listOf(1)), CTDB))
         assertNull(queue.prepare("missing", CTDB))
     }
@@ -93,7 +113,7 @@ class SubmissionEvidenceTest {
         }
         val first = prepared(root)
         corrupt(first.jobId)
-        assertNull(queue.prepare(first.jobId, ACCURATE_RIP))
+        assertNull(queue.prepare(first.jobId, CTDB))
         assertEquals(SubmissionState.NOT_AUTHORIZED, queue.enqueue(first, client, consent(first)))
         assertTrue(queue.states().isEmpty())
         val second = prepared(root)

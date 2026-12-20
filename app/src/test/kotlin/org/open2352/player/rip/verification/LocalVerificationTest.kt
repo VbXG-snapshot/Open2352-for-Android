@@ -25,27 +25,38 @@ class LocalVerificationTest {
         }
     }
 
-    @Test fun independentReferencesDoNotConflateMismatchAndNetworkErrors() {
-        val report = run("0") { op ->
-            if (op.database == VerificationDatabase.CTDB) throw java.io.IOException("offline")
-            org.open2352.player.rip.verification.net.LookupResult(org.open2352.player.rip.verification.net.LookupStatus.OK,
-                listOf(org.open2352.player.rip.verification.net.Reference(1, 0, 2, 7, 0)))
-        }
-        assertTrue(report, report.contains("V2 匹配，置信度 7"))
-        assertTrue(report.contains("CTDB 网络失败"))
-        val missed = run("0") { op ->
-            if (op.database == VerificationDatabase.CTDB) org.open2352.player.rip.verification.net.LookupResult(
+    @Test fun oldChoiceWithoutEvidenceOnlyComputesCtdbAndNeverCallsOtherProviders() {
+        val requested = mutableListOf<String>()
+        val text = run("0") { op ->
+            requested += op.database.name
+            org.open2352.player.rip.verification.net.LookupResult(
                 org.open2352.player.rip.verification.net.LookupStatus.NO_REFERENCE, emptyList())
-            else org.open2352.player.rip.verification.net.LookupResult(org.open2352.player.rip.verification.net.LookupStatus.OK,
-                listOf(org.open2352.player.rip.verification.net.Reference(1, 12, 1, 8, 0)))
         }
-        assertTrue(missed.contains("V1 不匹配"))
+        assertEquals(listOf("CTDB"), requested)
+        assertTrue(text.contains("CTDBID="))
+        assertFalse(text.contains("AccurateRip") || text.contains("V1=") || text.contains("V2="))
+    }
+
+    @Test fun independentReferencesDoNotConflateMismatchAndNetworkErrors() {
+        val report = run("unknown") { throw java.io.IOException("private/path") }
+        assertTrue(report.contains("CTDB 网络失败"))
+        assertFalse(report.contains("不匹配") || report.contains("private/path"))
+        val missed = run("unknown") {
+            org.open2352.player.rip.verification.net.LookupResult(
+                org.open2352.player.rip.verification.net.LookupStatus.NO_REFERENCE, emptyList())
+        }
+        assertFalse(missed.contains("不匹配"))
         assertTrue(missed.contains("CTDB 未收录"))
+        val mismatch = run("unknown") {
+            org.open2352.player.rip.verification.net.LookupResult(org.open2352.player.rip.verification.net.LookupStatus.OK,
+                listOf(org.open2352.player.rip.verification.net.Reference(0, 12, 1, 8, 0)))
+        }
+        assertTrue(mismatch, mismatch.contains("不匹配，置信度 8"))
     }
 
     @Test fun reportsActualOfflineChecksumsNotMatches() {
         val result = run("0")
-        assertTrue(result, result.contains("V1=00000000 V2=00000000"))
+        assertFalse(result, result.contains("V1=") || result.contains("V2="))
         assertTrue(result.contains("CTDBID="))
         assertTrue(result.contains("未获准"))
         assertTrue(result.contains("content://audio/42"))
@@ -53,7 +64,7 @@ class LocalVerificationTest {
     }
     @Test fun noOffsetOrMissingTrackCannotProduceFalseMatch() {
         val result = run("unknown", 2)
-        assertTrue(result.contains("偏移未知"))
+        assertFalse(result.contains("光驱偏移") || result.contains("匹配"))
         assertTrue(result.contains("覆盖不足"))
         assertFalse(result.contains("CTDBID="))
         assertFalse(run("0", ar = false).contains("AccurateRip"))

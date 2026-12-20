@@ -144,6 +144,27 @@ class AdaptiveUiLifecycleTest : MainActivityFixture() {
         assertEquals(1, draft.index); assertEquals("Pending second track", draft.fields["title"])
         assertSame(metadata, albumSession().meta); assertEquals(1, callbacks.size)
     }
+    @Test @GraphicsMode(GraphicsMode.Mode.NATIVE)
+    fun delayedBindingReplaysSelectedRipFaceWithoutResettingProgress() {
+        toc = twoTrackDisc(); launch(true); bind(); click(R.id.btn_rip)
+        val before = component<org.open2352.player.ui.playback.PlaybackScreen>()
+        before.rows[0].pick = false
+        before.rows[1].pick = true
+        disconnectBinding(); recreate(); reconnectBinding()
+        val screen = component<org.open2352.player.ui.playback.PlaybackScreen>()
+        assertEquals(listOf(false, true), screen.rows.map { it.pick })
+        val button = activity.findViewById<PlayPauseButton>(R.id.btn_play)
+        assertTrue(button.isRipMode())
+        button.layout(0, 0, 180, 64)
+        val bitmap = android.graphics.Bitmap.createBitmap(180, 64, android.graphics.Bitmap.Config.ARGB_8888)
+        button.draw(android.graphics.Canvas(bitmap))
+        assertEquals(screen.appearance.colors.accent, bitmap.getPixel(90, 5))
+        bitmap.recycle()
+        screen.progress(.42f, 42, 100)
+        component<org.open2352.player.ui.ripping.RipCoordinator>().replayUi()
+        assertEquals(.42f, activity.findViewById<BarView>(R.id.seek_bar).getFraction(), 0f)
+    }
+
     @Test fun delayedBindingReplaysRipRowsAndDoesNotRebuildThemOnRepeatedBind() {
         toc = twoTrackDisc(); launch(true); bind(); click(R.id.btn_rip)
         val rows = component<org.open2352.player.ui.playback.PlaybackScreen>().rows

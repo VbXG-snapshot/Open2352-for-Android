@@ -104,33 +104,57 @@ class MediaStorePublication(private val resolver: ContentResolver) : AudioPublic
             val owner = row.getString(1)
             val result = Row(Entry(row.getString(2), row.getString(3)), row.getInt(0) == 1)
             if (row.moveToNext()) throw IOException("Ambiguous audio entry")
-            return result.takeIf { owner == BuildConfig.APPLICATION_ID }
+            if (owner != BuildConfig.APPLICATION_ID) throw IOException("Unowned audio entry")
+            return result
         }
     }
 
     private val repairReservations = mutableMapOf<Uri, String>()
+    private val repairName = Regex("[0-9]{2}-repaired\\.(wav|flac)")
 
     /** Return true if staging must be retained. Only the allocator can match an
      * inactive .album/.pending pair to the outstanding repair in this process. */
     internal fun recoverPending(uri: Uri, path: String, journaled: Boolean, reserved: Boolean): Boolean {
         val row = ownedRow(uri) ?: return reserved
-        if (!row.pending) return false
         if (row.entry.path != path) return reserved
+        if (!row.pending) return false
+        // A missing staging marker cannot downgrade a repair into an ordinary orphan.
+        // The name can only veto deletion; it is never authority to resume or publish.
+        if (!reserved && repairName.matches(row.entry.name)) return true
         if (reserved) {
             if (journaled) repairReservations[uri] = path
         } else deletePending(uri, row.entry)
         return reserved
     }
 
+    /** The capture has expired and its private job has been swept. Only an empty
+     * cursor proves absence. A provider error or identity mismatch must retain the journal. */
+    internal fun discardExpiredRepair(uri: Uri, path: String, name: String, verify: (InputStream) -> Unit,
+                                      stillOurs: () -> Boolean) {
+        val row = ownedRow(uri) ?: return
+        if (row.entry != Entry(path, name)) throw IOException("Repair identity changed")
+        if (!row.pending) return
+        verifyRepair(uri, row, verify)
+        if (!stillOurs()) throw IOException("Repair reservation changed")
+        deletePending(uri, row.entry)
+    }
+
+    private fun verifyRepair(uri: Uri, row: Row, verify: (InputStream) -> Unit) {
+        (resolver.openInputStream(uri) ?: throw IOException("Cannot verify repair")).use(verify)
+        if (ownedRow(uri) != row) throw IOException("Repair changed during verification")
+    }
+
     internal fun reconcileRepair(uri: Uri, path: String, name: String, intent: Boolean,
-                                 gate: RipCommitGate, expires: Long, verify: (InputStream) -> Unit) {
+                                 gate: RipCommitGate, expires: Long, verify: (InputStream) -> Unit,
+                                 checkLease: () -> Unit) {
         val row = ownedRow(uri) ?: throw IOException("Missing or unowned repair")
         if (row.entry != Entry(path, name) || (row.pending && (!intent || repairReservations[uri] != path)))
             throw IOException("Repair identity changed or reservation lost")
-        (resolver.openInputStream(uri) ?: throw IOException("Cannot verify repair")).use(verify)
-        if (ownedRow(uri) != row) throw IOException("Repair changed during verification")
+        verifyRepair(uri, row, verify)
         if (row.pending) {
             gate.commit {
+                // The capture may have acquired a legacy binding while the verified stream was open.
+                checkLease()
                 if (System.currentTimeMillis() >= expires) throw IOException("Repair capture expired")
                 publish(uri, row.entry)
             } ?: throw RipCancelledException()
@@ -153,7 +177,17 @@ class RipOutputJob(
     private val pending = linkedSetOf<Uri>()
     private var uncertain: Uri? = null
     private val journal = File(stagingDirectory, ".pending")
-    fun trackFile(name: String): File = File(legacyDirectory ?: stagingDirectory, name)
+    // Bind the pre-copy checkpoint to the exact encoded file handed to publish(),
+    // not a process-wide path lookup or the previous track's commit callback.
+    internal class StagedTrack(directory: File, name: String) : File(directory, name) {
+        var beforeCopy: ((RipTrackOutput) -> Unit)? = null
+        // The publisher also deletes this same handle in its finally. If rollback failed,
+        // only successful close() cleanup or verified expiry may remove the on-disk proof.
+        var retainedForRecovery = false
+        override fun delete(): Boolean = !retainedForRecovery && super.delete()
+    }
+    fun trackFile(name: String): File = if (legacyDirectory != null) File(legacyDirectory, name)
+        else StagedTrack(stagingDirectory, name)
     private fun journal() {
         if (publication != null) journal.outputStream().use {
             it.write(pending.joinToString("\n").toByteArray())
@@ -161,8 +195,9 @@ class RipOutputJob(
         }
     }
     internal fun reconcileRepair(uri: Uri, location: String, name: String, intent: Boolean,
-                                 gate: RipCommitGate, expires: Long, verify: (InputStream) -> Unit) =
-        (publication as? MediaStorePublication)?.reconcileRepair(uri, location, name, intent, gate, expires, verify)
+                                 gate: RipCommitGate, expires: Long, verify: (InputStream) -> Unit,
+                                 checkLease: () -> Unit) =
+        (publication as? MediaStorePublication)?.reconcileRepair(uri, location, name, intent, gate, expires, verify, checkLease)
             ?: throw IOException("Cannot reconcile repair publication")
 
     fun publish(file: File, gate: RipCommitGate): RipTrackOutput? = publish(file, gate, null)
@@ -176,13 +211,18 @@ class RipOutputJob(
         }
         var uri: Uri? = null
         var committed = false
+        var copyProof: StagedTrack? = null
         try {
             if (gate.isCancelled()) return null
             uri = publication.insert(file.name, if (file.extension == "flac") "audio/flac" else "audio/wav", relativePath)
-            pending.add(uri); journal()
+            pending.add(uri)
+            val output = RipTrackOutput(uri, null, displayLocation)
+            val staged = (file as? StagedTrack)?.takeIf { it.beforeCopy != null }
+            staged?.beforeCopy?.invoke(output)
+            journal()
+            copyProof = staged
             publication.copy(file, uri, gate::isCancelled)
             val result = gate.commit {
-                val output = RipTrackOutput(uri, null, displayLocation)
                 beforeCommit?.invoke(output)
                 // An exception from commit can mean the reply was lost *after* the
                 // row became visible. Only a verified retry may resolve the intent.
@@ -202,7 +242,10 @@ class RipOutputJob(
                 } else if (uri != uncertain) {
                     // Keep the owned URI journal if deletion fails, so recovery can retry.
                     try { publication.delete(uri); pending.remove(uri); journal() }
-                    finally { file.delete() }
+                    finally {
+                        if (uri in pending && copyProof != null) copyProof.retainedForRecovery = true
+                        else file.delete()
+                    }
                 }
             }
             file.delete()

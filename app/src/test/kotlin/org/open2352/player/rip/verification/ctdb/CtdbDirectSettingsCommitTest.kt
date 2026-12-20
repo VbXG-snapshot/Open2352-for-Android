@@ -84,7 +84,7 @@ class CtdbDirectSettingsCommitTest : MainActivityFixture() {
     }
 
     private fun openSettings(enabled: Boolean = false) {
-        if (enabled) owner.commit(CtdbDirectChoice.confirmed(CtdbLocalChoices(false, true, true)))
+        if (enabled) owner.commit(fixtureChoice(CtdbLocalChoices(false, true)))
         shared.set(null, owner)
         launch(true); bind(); main.idle()
         shadowOf(org.robolectric.RuntimeEnvironment.getApplication()).grantPermissions(Manifest.permission.WRITE_EXTERNAL_STORAGE)
@@ -105,6 +105,155 @@ class CtdbDirectSettingsCommitTest : MainActivityFixture() {
     private fun complete() {
         queue.removeAt(0).run()
         main.idle()
+    }
+
+    private fun revokeFromSettings() {
+        click(R.id.btn_settings)
+        main.idle() // CardHost installs its pre-draw listener in a posted callback.
+        activity.findViewById<View>(R.id.about_card).viewTreeObserver.dispatchOnPreDraw()
+        main.idleFor(500, TimeUnit.MILLISECONDS)
+        val actions = ArrayList<View>()
+        activity.findViewById<View>(R.id.about_home).findViewsWithText(actions, "撤销 CTDB 联网授权", View.FIND_VIEWS_WITH_TEXT)
+        assertEquals("Settings must expose a revoke-only action", 1, actions.size)
+        val button = actions.single() as TextView
+        assertTrue(button.isShown && button.isEnabled)
+        assertEquals(component<org.open2352.player.ui.playback.PlaybackScreen>().appearance.colors.accent,
+            button.currentTextColor)
+        assertTrue(button.performClick())
+    }
+
+    @Test fun ordinarySettingsRevokeBeforeStartupRestoresLocalChoicesAndNextInsertionSendsNothing() {
+        val sends = mutableListOf<OfflineHttps>()
+        val before = mirrorOwner(root) { error("No disc") }
+        before.commit(mirrorDraft().copy(previous = CtdbLocalChoices(true, false)))!!
+        val repository = mirrorOwner(root) { OfflineHttps(it, headers = mirrorHeaders).also(sends::add) }.repository
+        val pending = CtdbDirectConsent({ root }, true, false, repository, io, { true }, revokeIo = io)
+        paused = true
+        shared.set(null, pending)
+        launch(false); bind(); main.idle()
+        assertFalse(albumSession().discPresent)
+        assertFalse(activity.findViewById<View>(R.id.btn_rip).isEnabled)
+        revokeFromSettings()
+        assertNull(pending.restore()) // Another worker cannot re-enable while the UI awaits the receipt.
+        assertFalse(text(R.id.toast).contains("已撤销"))
+        while (queue.isNotEmpty()) complete()
+        assertTrue(coordinator.options.verificationEnabled)
+        assertFalse(coordinator.options.ctdbEnabled)
+        assertFalse(coordinator.ripMode || coordinator.ripConfirmed)
+        assertNull(mirrorOwner(root) { error("No request after restart") }.restore())
+        paused = false
+        toc = org.open2352.player.scsi.Toc.parse(byteArrayOf(0,18,1,1,0,16,1,0,0,0,0,0,0,16,-86,0,0,0,0,32))
+        grant(); permission(true); main.idle()
+        assertSame(toc, albumSession().toc)
+        assertTrue(sends.isEmpty())
+        assertEquals(0, ripStarts)
+    }
+
+    @Test fun ordinarySettingsRevokeDuringPlaybackCancelsPrefetchAndReportsFailedStorageAfterRotation() {
+        val network = mutableListOf<Runnable>()
+        val requests = mutableListOf<OfflineHttps>()
+        val repository = mirrorOwner(root, executor = Executor { network.add(it) }) {
+            OfflineHttps(it, headers = mirrorHeaders).also(requests::add)
+        }.repository
+        val active = CtdbDirectConsent({ if (writable) root else throw IOException() }, true, false,
+            repository, io, { true }, revokeIo = io)
+        active.commit(mirrorDraft())!!
+        shared.set(null, active)
+        toc = org.open2352.player.scsi.Toc.parse(byteArrayOf(0,18,1,1,0,16,1,0,0,0,0,0,0,16,-86,0,0,0,0,32))
+        state = org.open2352.player.engine.CdPlayer.STATE_PLAYING
+        launch(true); bind(); main.idle()
+        val token = active.access()!!
+        assertEquals(1, network.size)
+        paused = true
+        revokeFromSettings()
+        assertNull(active.access())
+        assertThrows(CtdbDirectException::class.java) { token.checkActive() }
+        assertNull(coordinator.options.ctdbDirect)
+        assertFalse(coordinator.options.verificationEnabled)
+        network.single().run()
+        assertTrue(requests.isEmpty())
+        assertEquals(0, stops)
+        writable = false
+        rotate { while (queue.isNotEmpty()) complete() }
+        assertTrue(text(R.id.toast), text(R.id.toast).contains("重试"))
+        writable = true
+        revokeFromSettings()
+        while (queue.isNotEmpty()) complete()
+        assertNull(mirrorOwner(root) { error("No network") }.restore())
+        assertEquals(0, stops)
+    }
+
+    @Test fun ordinarySettingsCanSupersedePendingEnableAndItsRestoredDraft() {
+        openSettings(); approve()
+        val stale = component<RipSettingsCard>().captureDraft()!!
+        click(R.id.rip_confirm); click(R.id.rip_scrim)
+        main.idleFor(500, TimeUnit.MILLISECONDS)
+        assertNotNull(owner.choice)
+        revokeFromSettings()
+        assertNull(owner.choice)
+        while (queue.isNotEmpty()) complete()
+        assertNull(owner.access())
+        assertFalse(coordinator.ripConfirmed)
+        assertEquals(0, ripStarts)
+        rotate()
+        component<RipSettingsCard>().restoreDraft(stale, null)
+        assertFalse("A stale confirmation cannot become a new grant", direct.isChecked)
+        click(R.id.rip_apply)
+        while (queue.isNotEmpty()) complete()
+        assertNull(owner.access())
+    }
+
+    @Test fun ordinarySettingsRevokeDoesNotInterruptAnAcceptedRip() {
+        openSettings(enabled = true)
+        paused = false
+        click(R.id.rip_confirm); main.idleFor(500, TimeUnit.MILLISECONDS); awaitHandoff()
+        assertTrue(coordinator.ripping)
+        try {
+            revokeFromSettings(); main.idle()
+            assertNull(owner.access())
+            assertTrue(coordinator.ripping)
+            assertEquals(1, ripStarts)
+            assertEquals(0, ripCancels)
+        } finally { handedListener!!.onTerminated(org.open2352.player.rip.RipSummary(1, 0, false)) }
+    }
+
+    @Test fun cleanOfflineRipKeepsImmediateApplyWithoutWritesOrWaitingForConsentIo() {
+        val offline = CtdbDirectConsent({ root }, false, false, CtdbLookupRepository(), io, revokeIo = io)
+        shared.set(null, offline)
+        launch(true); bind(); main.idle()
+        assertEquals(View.GONE, activity.findViewById<View>(R.id.settings_revoke_ctdb).visibility)
+        click(R.id.btn_rip); main.idleFor(500, TimeUnit.MILLISECONDS)
+        paused = true
+        click(R.id.rip_apply)
+        assertTrue("A clean offline apply must still start closing synchronously", coordinator.ripConfirmed)
+        assertTrue(queue.isEmpty())
+        assertFalse(root.list()!!.any { it.startsWith("ctdb-direct-") })
+    }
+
+    @Test fun unconfiguredRipSettingsActuallyClearPriorGrantBeforeAcknowledgingLocalOff() {
+        mirrorOwner(root) { error("Old build") }.commit(mirrorDraft())!!
+        val offline = CtdbDirectConsent({ if (writable) root else throw IOException() }, true, false,
+            CtdbLookupRepository(), io, revokeIo = io)
+        shared.set(null, offline)
+        launch(true); bind(); main.idle()
+        click(R.id.btn_rip); main.idleFor(500, TimeUnit.MILLISECONDS)
+        assertEquals(View.GONE, direct.visibility)
+        val local = activity.findViewById<CheckBox>(R.id.rip_verification)
+        if (!local.isChecked) local.performClick()
+        local.performClick()
+        paused = true
+        click(R.id.rip_confirm)
+        assertFalse("Must await removal of the old grant", coordinator.ripConfirmed)
+        writable = false
+        complete()
+        assertTrue(text(R.id.toast), text(R.id.toast).contains("重试"))
+        assertFalse(coordinator.ripConfirmed)
+        assertEquals(0, ripStarts)
+        writable = true
+        click(R.id.rip_apply); complete()
+        assertTrue(coordinator.ripConfirmed)
+        assertFalse(coordinator.options.verificationEnabled)
+        assertNull(mirrorOwner(root) { error("No resurrected grant") }.restore())
     }
 
     @Test fun applyOnSurvivesBackAndReopeningReflectsAuthority() = dismissedApply(R.id.rip_back)
@@ -304,7 +453,7 @@ class CtdbDirectSettingsCommitTest : MainActivityFixture() {
         val consent = CtdbDirectConsent({ activity.noBackupFilesDir }, true, true,
             CtdbLookupRepository(offlineClient { error("no network") }), Executor { it.run() },
             revokeIo = Executor { pending.add(it) })
-        val grant = consent.commit(CtdbDirectChoice.confirmed(CtdbLocalChoices(false, true, true)))!!
+        val grant = consent.commit(fixtureChoice(CtdbLocalChoices(false, true)))!!
         var committed = RipOptions().linked(grant)
         var commits = 0
         val settings = RipSettingsCard(activity, host, activity.findViewById(R.id.rip_scrim),
@@ -312,7 +461,7 @@ class CtdbDirectSettingsCommitTest : MainActivityFixture() {
             activity.findViewById(R.id.rip_menu_items), { AccentColors(-1, -1) }, { true },
             { commits++; committed = it.copy(ctdbDirect = consent.commit(it.ctdbDirect)) }, {},
             { fail("Must not start on persistence failure") }, { fail() },
-            committedOptions = { committed }, directAvailable = true, persistDirect = consent::commitAsync)
+            committedOptions = { committed }, directService = fixtureIdentity, persistDirect = consent::commitAsync)
         settings.open(null)
         val direct = activity.findViewById<CheckBox>(R.id.rip_ctdb_direct)
         direct.performClick()

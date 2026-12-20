@@ -18,13 +18,27 @@ class RepairDownloadTest {
     @get:Rule val folder = TemporaryFolder()
     private val origin = "https://fixture.invalid"
     private val token = "t".repeat(32)
-    private val id = sha("${sha(token)}:disc")
+    @get:Rule val captures = TemporaryFolder()
+    private val job by lazy {
+        val store = org.open2352.player.rip.verification.VerificationJobStore(captures.root)
+        val jobId = store.begin(layout.tracks).use { sink ->
+            for (track in layout.tracks) {
+                sink.beginTrack(track.number)
+                sink.write(pcm.copyOfRange(track.beginLba * 2352, track.endLbaExclusive * 2352))
+                sink.published("original-${track.number}.wav", "local")
+            }
+            sink.commit("v=1;source=original;failed=0;ctdb=true;ar=false;layout=1:16:0|2:16:35|170:16:80")
+        }
+        checkNotNull(store.acquire(jobId))
+    }
+    @org.junit.After fun releaseCapture() { job.close() }
+    private val id by lazy { sha("${sha(token)}:${job.jobId}") }
     private val pcm = ByteArray(80 * 2352) { (it * 7).toByte() }
     private val layout = VerificationDiscLayout(listOf(VerificationTrack(1, 0, 35, true), VerificationTrack(2, 35, 80, true)), 80)
     private val crc = CRC32().apply { update(pcm, 10 * 2352, 60 * 2352) }.value
     private val manifest = sha("local manifest")
-    private val upload = Upload("disc", pcm.size.toLong(), sha("source"), manifest)
-    private val consent = Consent.confirm(upload, origin, 600000)
+    private val upload by lazy { Upload(job.jobId, pcm.size.toLong(), sha(pcm), manifest) }
+    private val consent by lazy { Consent.confirm(upload, origin, 600000) }
     private val gate = RipCommitGate()
     private var now = 100L
     private var status = "READY"
@@ -51,7 +65,7 @@ class RepairDownloadTest {
     private fun publish() = RepairPublication(RepairCopyPublisher {
         allocations++
         RipOutputJob("copy", folder.newFolder("stage"), folder.newFolder("published"), null)
-    }, setOf(1, 2), true, RepairFormat.WAV)
+    }, setOf(1, 2), true, RepairFormat.WAV, job)
 
     @Test fun authenticatesSplitsVerifiesThenPublishesAndCleansPrivateFiles() {
         val scratch = folder.newFolder("private")

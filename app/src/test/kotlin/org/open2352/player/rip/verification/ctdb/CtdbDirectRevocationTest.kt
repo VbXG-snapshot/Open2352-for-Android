@@ -24,9 +24,77 @@ class CtdbDirectRevocationTest {
     private val repository = CtdbLookupRepository(offlineClient(cacheMillis = 0) { url ->
         OfflineHttps(url).also { it.onSend = { sends++; duringSend() } }
     }, Executor { network.add(it) })
-    private val draft = CtdbDirectChoice.confirmed(CtdbLocalChoices(false, true, false))
+    private val draft = fixtureChoice(CtdbLocalChoices(false, false))
     private fun owner(io: Executor = inline, trust: (DiscSnapshot) -> Boolean = { true }) =
         CtdbDirectConsent({ dir.root }, true, true, repository, io, trust)
+
+    @Test fun offInAnUnconfiguredOrDisabledBuildInvalidatesBothRecordsAcrossRestarts() {
+        for (disabled in listOf(CtdbLookupRepository(), repository)) {
+            val grant = owner().commit(draft)!!
+            val offline = CtdbDirectConsent({ dir.root }, disabled !== repository, true, disabled, inline,
+                revokeIo = Executor { work.add(it) })
+            assertFalse(offline.enabled)
+            assertNull(offline.restore())
+            assertNull(offline.commit(draft))
+            assertNull(offline.commit(grant))
+            val results = mutableListOf<Result<CtdbDirectChoice?>>()
+            offline.commitAsync(null) { results.add(it) }
+            assertTrue("Off cannot succeed before the revoke worker runs", results.isEmpty())
+            assertEquals(grant, owner().restore())
+            work.removeAt(0).run()
+            assertNull(results.single().getOrThrow())
+            for (name in listOf("ctdb-direct-consent", "ctdb-direct-active"))
+                assertNull(name, File(dir.root, name).readDirectRecord())
+            val restarted = owner()
+            assertNull(restarted.restore())
+            CtdbPrefetch(restarted) { fail() }.media(disc(), 2)
+            assertTrue(network.isEmpty())
+        }
+    }
+
+    @Test fun disabledOffRetriesUnreadableStorageWithoutAssumingAbsence() {
+        val original = owner().commit(draft)!!
+        var readable = false
+        val offline = CtdbDirectConsent({ if (!readable) throw java.io.IOException() else dir.root },
+            false, false, repository, inline)
+        val results = mutableListOf<Result<CtdbDirectChoice?>>()
+        offline.commitAsync(null) { results.add(it) }
+        assertTrue(results.single().isFailure)
+        assertEquals(original, owner().restore())
+        readable = true
+        offline.commitAsync(null) { results.add(it) }
+        assertNull(results.last().getOrThrow())
+        assertNull(owner().restore())
+    }
+
+    @Test fun retryAfterStartupStorageOutageRestoresOnlyLocalFlagsWithoutGrantingAccess() {
+        owner().commit(draft)!!
+        var readable = false
+        val pending = CtdbDirectConsent({ if (!readable) throw java.io.IOException() else dir.root },
+            true, false, repository, inline)
+        assertNull(pending.restore())
+        pending.revokeAsync { result, _ -> assertTrue(result.isFailure) }
+        readable = true
+        var local: CtdbLocalChoices? = null
+        pending.revokeAsync { result, previous ->
+            assertNull(result.getOrThrow())
+            local = previous
+        }
+        assertEquals(draft.previous, local)
+        assertNull(pending.access())
+        assertNull(owner().restore())
+    }
+
+    @Test fun cleanOfflineSettingsNeedNeitherConsentFilesNorAnotherWorkerAfterStartup() {
+        val offline = CtdbDirectConsent({ dir.root }, false, false, repository, inline,
+            revokeIo = Executor { work.add(it) })
+        assertNull(offline.restore())
+        val results = mutableListOf<Result<CtdbDirectChoice?>>()
+        offline.commitAsync(null) { results.add(it) }
+        assertNull(results.single().getOrThrow())
+        assertTrue(work.isEmpty())
+        assertTrue(dir.root.list()!!.isEmpty())
+    }
 
     @Test fun disablingRevokesListenersWithoutWaitingForTheLookupWorker() {
         owner().commit(draft)

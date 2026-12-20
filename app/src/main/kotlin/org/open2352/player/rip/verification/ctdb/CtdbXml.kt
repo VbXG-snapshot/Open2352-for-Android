@@ -28,7 +28,8 @@ internal fun parseCtdbXml(xml: String, id: String, trackCount: Int): List<Ctdb.E
 }
 
 /** v3, metadata=none. Fail the whole response rather than silently lowering the denominator. */
-internal fun parseCtdbDirectXml(xml: String, layout: VerificationDiscLayout): CtdbDirectLookup {
+internal fun parseCtdbDirectXml(xml: String, layout: VerificationDiscLayout,
+                                snapshot: CtdbSnapshot? = null): CtdbDirectLookup {
     ctdbLimit(xml.length <= CtdbDirectLimits.XML_CHARS)
     val toc = directToc(layout)
     val id = requireNotNull(Ctdb.tocId(layout))
@@ -37,7 +38,7 @@ internal fun parseCtdbDirectXml(xml: String, layout: VerificationDiscLayout): Ct
         CtdbDirectEntry(entry, requireNotNull(entry.recordId), evidence.xmlStride, evidence.npar, evidence.locator,
             evidence.hasParity, evidence.trackCrcs, toc, evidence.legacyParity)
     }
-    return CtdbDirectLookup(entries)
+    return CtdbDirectLookup(entries, snapshot)
 }
 
 /** Compare every attribute, not just the decoded CRC or the recognized recovery
@@ -109,6 +110,7 @@ private fun readEntries(xml: String, direct: Boolean, onEntry: (Attributes) -> U
         var elements = 0
         var entries = 0
         var inEntry = false
+        var seenDirectMetadata = false
         override fun resolveEntity(publicId: String?, systemId: String?): InputSource = throw SAXException()
         override fun startElement(uri: String, localName: String, qName: String, attrs: Attributes) {
             ctdbLimit(++depth <= 12 && ++elements <= 4096 && attrs.length <= 64)
@@ -119,12 +121,15 @@ private fun readEntries(xml: String, direct: Boolean, onEntry: (Attributes) -> U
                 if (key == "trackcrcs") require(localName == "entry")
                 if (localName == "entry" && (key == "id" || key in recoveryFields)) require(name == key)
             }
-            // Only sibling metadata may have children. Ignoring nested entry fields
-            // could downgrade a versioned record to raw manual eligibility.
-            require(!inEntry)
+            // Ignoring nested entry fields could downgrade a versioned record to raw manual eligibility.
+            require(!inEntry && !seenDirectMetadata)
             if (depth == 1) {
                 require(uri == NS && localName == "ctdb")
                 require(attrs.getValue("status") in listOf(null, "ok"))
+            } else if (direct && localName == "metadata") {
+                // Even metadata=none can end with one empty placeholder. No further elements are valid.
+                require(depth == 2 && uri == NS && attrs.length == 0)
+                seenDirectMetadata = true
             } else if (direct || localName == "entry") {
                 require(depth == 2 && localName == "entry" && uri == NS)
                 ctdbLimit(++entries <= CtdbDirectLimits.ENTRIES)

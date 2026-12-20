@@ -10,6 +10,7 @@ import org.open2352.player.rip.RipSummary
 import org.open2352.player.rip.verification.ctdb.CtdbDirectConsent
 import org.open2352.player.rip.verification.ctdb.CtdbPrefetch
 import org.open2352.player.rip.verification.ctdb.CtdbQueryStatus
+import org.open2352.player.rip.verification.ctdb.CtdbService
 import org.open2352.player.scsi.Drive
 import org.open2352.player.scsi.DriveSpeedSnapshot
 import org.open2352.player.scsi.ScsiException
@@ -83,6 +84,7 @@ class RipCoordinator(
         } }.toMutableList()
         rows = { detachedRows }
         ctdbSink = null
+        onConsentChanged = null
         observer = null
         presentation = Detached
         busy = { driveOccupied }
@@ -312,11 +314,12 @@ class RipCoordinator(
     private fun restoreConsent() {
         restoredSessionRevision = null
         val owner = direct
-        if (!owner.enabled) return
         owner.io.execute {
-            val choice = owner.restore() ?: return@execute
+            val choice = owner.restore()
             mainHandler.post {
                 if (destroyed || owner !== direct || owner.choice != choice) return@post
+                onConsentChanged?.invoke()
+                if (choice == null) return@post
                 if (options.ctdbDirect == null) {
                     options = options.linked(choice)
                     restoredSessionRevision = choice.revision
@@ -348,17 +351,50 @@ class RipCoordinator(
     // The retained coordinator publishes the saved revision even if no card is attached.
     // Only the originating visible card may turn a successful Confirm into a rip start.
     private var saveWarningPending = false
-    private val settingsCommit = RipSettingsCommit({ choice, done -> direct.commitAsync(choice, done) },
-        ::publishOptions, {
-            // Revocation is immediate in memory, but this is NOT a successful Off receipt.
-            if (direct.access() == null) options = options.unlinked()
-            saveWarningPending = true
-            reportSaveFailure()
-            ctdbMediaChanged(albumSession.toc)
-        }, current = { saved ->
-            !destroyed && direct.choice == saved && direct.access()?.revision == saved?.revision
-        })
-    internal val directSettingsCommit get() = settingsCommit.takeIf { direct.enabled }
+    internal var onConsentChanged: (() -> Unit)? = null
+    private val settingsCommit = RipSettingsCommit({ choice, done ->
+        direct.commitAsync(choice, done)
+        onConsentChanged?.invoke()
+    }, ::publishOptions, {
+        // Revocation is immediate in memory, but this is NOT a successful Off receipt.
+        if (direct.access() == null) options = options.unlinked()
+        saveWarningPending = true
+        reportSaveFailure()
+        onConsentChanged?.invoke()
+        ctdbMediaChanged(albumSession.toc)
+    }, current = { saved ->
+        !destroyed && direct.choice == saved && direct.access()?.revision == saved?.revision
+    }, cleanOffline = { !direct.enabled && !direct.mayNeedRevocation })
+    internal val directSettingsCommit get() = settingsCommit
+    internal val directService: CtdbService? get() = direct.repository.service?.takeIf { direct.enabled }
+    internal val canRevokeCtdb get() = direct.mayNeedRevocation || settingsCommit.confirmation != null
+
+    /** Independent of the drive, selection and RIP confirmation. An already running
+     * worker retains its local snapshot; revocation invalidates its online token. */
+    internal fun revokeCtdb() {
+        if (destroyed || settingsCommit.revoking) return
+        val owner = direct
+        settingsCommit.beginRevocation()
+        val previous = owner.choice?.takeIf { owner.access() != null }?.previous
+        owner.revokeAsync { outcome, local ->
+            mainHandler.post {
+                if (owner !== direct || destroyed) return@post
+                settingsCommit.finishRevocation()
+                if (owner.choice == null) {
+                    options = options.unlinked(local)
+                    saveWarningPending = outcome.isFailure
+                    if (outcome.isFailure) reportSaveFailure()
+                    else if (visible) presentation.toast(context.getString(R.string.settings_ctdb_revoked))
+                }
+                onConsentChanged?.invoke()
+            }
+        }
+        options = options.unlinked(previous ?: options.ctdbDirect?.previous)
+        restoredSessionRevision = null
+        idleRequest = null
+        prefetch.media(null, null)
+        onConsentChanged?.invoke()
+    }
 
     private fun reportSaveFailure() {
         if (!saveWarningPending || !visible || destroyed || observer == null) return
@@ -375,6 +411,8 @@ class RipCoordinator(
         saveWarningPending = false
         options = committed
         ripConfirmed = true
+        settingsCommit.confirmation = null
+        onConsentChanged?.invoke()
         ctdbMediaChanged(albumSession.toc)
     }
 
@@ -646,12 +684,11 @@ class RipCoordinator(
             val settings = currentJob.options
             ctdbMediaChanged(toc)
             var sessionProbe: CtdbPrefetch.Preflight? = null
-            if (settings.verificationEnabled && (settings.accurateRipEnabled || settings.ctdbEnabled)) {
+            if (settings.verificationEnabled && settings.ctdbEnabled) {
                 try {
                     engine!!.setVerificationCapture(
-                        org.open2352.player.rip.verification.VerificationJobStore(context.noBackupFilesDir),
-                        mediaGeneration, settings.accurateRipEnabled, settings.ctdbEnabled, settings.driveOffsetFrames)
-                    if (settings.ctdbEnabled && lastPicks?.size == toc.trackCount()) {
+                        org.open2352.player.rip.verification.VerificationJobStore(context.noBackupFilesDir), mediaGeneration)
+                    if (lastPicks?.size == toc.trackCount()) {
                         val proven = prefetch.capture(settings.ctdbDirect)
                         if (proven == null && installedGeneration != null) {
                             sessionProbe = prefetch.preparePreflight(settings.ctdbDirect, toc, installedGeneration)

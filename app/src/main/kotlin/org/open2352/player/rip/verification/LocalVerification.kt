@@ -2,16 +2,31 @@
 package org.open2352.player.rip.verification
 
 import org.open2352.player.rip.secure.VerificationCancellation
-import org.open2352.player.rip.secure.VerificationOffset
-import org.open2352.player.rip.verification.accuraterip.AccurateRip
+import org.open2352.player.rip.secure.VerificationDiscLayout
 import org.open2352.player.rip.verification.ctdb.Ctdb
+import org.open2352.player.rip.verification.ctdb.CtdbDirectLimits
 import org.open2352.player.rip.verification.ctdb.CtdbVerdict
 import org.open2352.player.rip.verification.net.*
+import org.open2352.player.rip.verification.publication.RepairVerification
 import java.io.IOException
 
 /** Process only the immutable capture; never consult current media or current UI options. */
 object LocalVerification {
+    private const val REPORTED_PATCHES = 64
     private fun Long.hex() = toString(16).padStart(8, '0')
+
+    internal fun repairDetails(checked: RepairVerification) = buildString {
+        appendLine("CRC ${checked.beforeCrc.hex()} → ${checked.afterCrc.hex()} · stride ${checked.xmlStride} · npar ${checked.npar}")
+        appendLine("保护字节 [${checked.startByte}, ${checked.endExclusive})；" +
+            "首 ${checked.startByte}、尾 ${checked.totalBytes - checked.endExclusive} 字节未覆盖")
+        append("纠错 ${checked.patches.size} 处，字节位置：")
+        checked.patches.joinTo(this, limit = REPORTED_PATCHES, truncated = "…（仅列前 $REPORTED_PATCHES 处）") {
+            it.byteOffset.toString()
+        }
+        appendLine()
+        if (checked.trackCrcs == null) appendLine("未提供轨级 CRC")
+        else checked.trackCrcs.forEachIndexed { i, crc -> appendLine("轨 ${i + 1} CRC ${crc.hex()} 复验通过") }
+    }
 
     internal fun interface LookupProvider { fun lookup(op: Lookup): LookupResult }
 
@@ -21,7 +36,9 @@ object LocalVerification {
         return entries.filter { entry ->
             val previous = entry.recordId?.let { seen.put(it, entry) }
             require(previous == null || (previous.crc32 == entry.crc32 && previous.tocId == entry.tocId &&
-                previous.confidence == entry.confidence)) { "Conflicting CTDB record ID" }
+                previous.confidence == entry.confidence)) {
+                "Conflicting CTDB record ID"
+            }
             previous == null
         }
     }
@@ -36,6 +53,34 @@ object LocalVerification {
                               verdict: CtdbVerdict): String =
         render(lease, cancellation, null, verdict.describe())
 
+    private fun StringBuilder.references(jobId: String, layout: VerificationDiscLayout,
+                                         provider: LookupProvider?, stop: VerificationCancellation): List<Reference> {
+        stop.checkActive()
+        val denied = "CTDB 在线查询未获准，未与 CTDB 比对"
+        if (provider == null) {
+            appendLine(denied)
+            return emptyList()
+        }
+        val op = try { Lookup(jobId, VerificationDatabase.CTDB, layout) } catch (_: IllegalArgumentException) {
+            appendLine("CTDB 布局不支持")
+            return emptyList()
+        }
+        try {
+            val result = provider.lookup(op)
+            stop.checkActive()
+            when (result.status) {
+                LookupStatus.OK -> {
+                    if (result.records.size <= CtdbDirectLimits.ENTRIES) return result.records
+                    appendLine("CTDB 记录超出本机比对上限，未比对（${result.records.size} 条，上限 ${CtdbDirectLimits.ENTRIES} 条）")
+                }
+                LookupStatus.NOT_AUTHORIZED -> appendLine(denied)
+                LookupStatus.NO_REFERENCE -> appendLine("CTDB 未收录")
+            }
+        } catch (_: LookupProtocolException) { appendLine("CTDB 响应解析失败") }
+          catch (_: IOException) { appendLine("CTDB 网络失败") }
+        return emptyList()
+    }
+
     private fun render(lease: VerificationJobStore.Lease, cancellation: VerificationCancellation,
                        provider: LookupProvider?, direct: String?): String {
         cancellation.checkActive()
@@ -44,37 +89,9 @@ object LocalVerification {
         val layout = capture.layout
         val sources = lease.tracks.associate { it.track.number to it.pcm }
         val eligibility = VerificationEligibility(layout, lease.selectedTracks.map { it.number }.toSet(), sources.keys, false)
-        val offset = fields["offset"]?.toIntOrNull()?.let { VerificationOffset.Known(it) } ?: VerificationOffset.Unknown
-        val ar = fields["ar"] == "true"
-        val ctdb = fields["ctdb"] == "true"
-        val id = if (ar) AccurateRip.discId(layout) else null
         return buildString {
             appendLine("原始抓轨 ${lease.jobId}")
             appendLine("${fields["mode"]} · 已保留 ${sources.size}/${lease.selectedTracks.size} 轨")
-            fun references(database: VerificationDatabase, label: String): List<Reference> {
-                cancellation.checkActive()
-                if (provider == null) {
-                    appendLine("$label 在线查询未获准")
-                    return emptyList()
-                }
-                val op = try { Lookup(lease.jobId, database, layout) } catch (_: IllegalArgumentException) {
-                    appendLine("$label 布局不支持")
-                    return emptyList()
-                }
-                try {
-                    val result = provider.lookup(op)
-                    cancellation.checkActive()
-                    when (result.status) {
-                        LookupStatus.OK -> return result.records
-                        LookupStatus.NOT_AUTHORIZED -> appendLine("$label 在线查询未获准")
-                        LookupStatus.NO_REFERENCE -> appendLine("$label 未收录")
-                    }
-                } catch (_: LookupProtocolException) { appendLine("$label 响应解析失败") }
-                  catch (_: IOException) { appendLine("$label 网络失败") }
-                return emptyList()
-            }
-            if (ar) appendLine("AccurateRip ${id ?: "布局不支持"}")
-            val pressings = if (id != null) references(VerificationDatabase.ACCURATE_RIP, "AccurateRip") else emptyList()
             for (selected in lease.selectedTracks) {
                 cancellation.checkActive()
                 val number = selected.number
@@ -86,38 +103,10 @@ object LocalVerification {
                 val artifact = lease.tracks.single { it.track.number == number }
                 appendLine(artifact.output)
                 appendLine(artifact.quality)
-                if (id != null) {
-                    if (offset is VerificationOffset.Known) {
-                        val sums = AccurateRip.checksum(layout, number, sources, offset, cancellation)
-                        appendLine(if (sums == null) "偏移后覆盖不足" else
-                            "偏移 ${offset.sampleFrames} 帧 · V1=${sums.v1.hex()} V2=${sums.v2.hex()}")
-                        val records = pressings.filter { it.track == number }
-                        if (pressings.isNotEmpty() && records.isEmpty()) appendLine("该轨未收录")
-                        val offsets = records.map { it.offset }.distinct()
-                        if (offsets.size > 8) {
-                            appendLine("参考偏移数量超过限制，未比对")
-                            continue
-                        }
-                        for ((delta, group) in records.groupBy { it.offset }) {
-                            val shifted = offset.sampleFrames.toLong() + delta
-                            val checks = when {
-                                delta == 0 -> sums
-                                shifted !in Int.MIN_VALUE.toLong()..Int.MAX_VALUE.toLong() -> null
-                                else -> AccurateRip.checksum(layout, number, sources, VerificationOffset.Known(shifted.toInt()), cancellation)
-                            }
-                            for (ref in group) {
-                                val status = when {
-                                    checks == null -> "覆盖不足"
-                                    ref.checksum == (if (ref.version == 1) checks.v1 else checks.v2) -> "匹配"
-                                    else -> "不匹配"
-                                }
-                                appendLine("V${ref.version} $status，置信度 ${ref.confidence}，压片偏移 $delta，参考 ${ref.checksum.hex()}")
-                            }
-                        }
-                    } else appendLine("光驱偏移未知，未计算轨道校验和")
-                }
             }
-            if (ctdb) {
+            if (!lease.canProcessIndependently()) appendLine(VerificationJobStore.LEGACY_BLOCK)
+            else if (fields["ctdb"] != "true") appendLine("此旧任务未启用 CTDB，未执行比对。原文件未改动。")
+            else {
                 val toc = Ctdb.tocId(layout)
                 appendLine("CTDB ${toc ?: "布局不支持"}")
                 if (toc != null) {
@@ -125,7 +114,7 @@ object LocalVerification {
                     appendLine(if (crc == null) "整盘覆盖不足" else "CTDBID=${crc.hex()}")
                     if (direct != null) appendLine(direct)
                     else if (crc != null) {
-                        val entries = references(VerificationDatabase.CTDB, "CTDB").map {
+                        val entries = references(lease.jobId, layout, provider, cancellation).map {
                             Ctdb.Entry(toc, it.checksum, it.confidence)
                         }
                         if (entries.isNotEmpty()) {

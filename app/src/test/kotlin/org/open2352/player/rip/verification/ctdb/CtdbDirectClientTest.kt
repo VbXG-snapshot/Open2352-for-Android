@@ -18,8 +18,11 @@ import org.open2352.player.rip.secure.VerificationTrack
 import org.open2352.player.rip.verification.VerificationDatabase
 import org.open2352.player.rip.verification.ctdb.CtdbDirectException.Kind
 
-internal const val lookupUrl = "https://db.cue.tools/lookup2.php?version=3&ctdb=1&fuzzy=0&metadata=none&toc=0:300:601"
-internal fun consent() = CtdbDirectAccess(1) { true }
+internal const val lookupUrl = "https://db.fixture.invalid/lookup2.php?version=3&ctdb=1&fuzzy=0&metadata=none&toc=0:300:601"
+internal val fixtureService = java.net.URI("https://db.fixture.invalid/")
+internal val fixtureIdentity = CtdbService.injected(fixtureService)
+internal fun fixtureChoice(previous: CtdbLocalChoices) = CtdbDirectChoice.confirmed(previous, fixtureIdentity)
+internal fun consent() = CtdbDirectAccess(1, fixtureService, recoveryAllowed = true) { true }
 internal fun failure(kind: Kind, block: () -> Unit): CtdbDirectException =
     assertThrows(CtdbDirectException::class.java, block).also { assertEquals(kind, it.kind) }
 
@@ -32,6 +35,8 @@ internal class OfflineHttps(url: URL, private val code: Int = 200,
     var onSend: () -> Unit = {}
     var onClose: () -> Unit = {}
     var body: InputStream = bytes.inputStream()
+    var errorBody: InputStream? = null
+    override fun getErrorStream() = errorBody
     fun changeUrl(target: URL) { url = target }
     override fun getResponseCode(): Int { sends++; onSend(); return code }
     override fun getInputStream() = body
@@ -48,17 +53,31 @@ internal class OfflineHttps(url: URL, private val code: Int = 200,
 internal fun offlineClient(lookup: Boolean = true, recovery: Boolean = false, cacheMillis: Long = 0,
                            now: () -> Long = { 1000 }, wait: (Long) -> Unit = {},
                            open: (URL) -> OfflineHttps): CtdbDirectClient =
-    CtdbDirectClient(CtdbDirectTransport(lookup, recovery, mapOf("db.cue.tools" to "/parity/"),
-        cacheMillis, now, wait, open))
+    CtdbDirectClient(CtdbDirectTransport(lookup, recovery, mapOf("db.fixture.invalid" to "/parity/"),
+        cacheMillis, now, wait, fixtureService,
+        { toc -> java.net.URI(lookupUrl.substringBefore("toc=") + "toc=$toc") }, open))
 
 class CtdbDirectClientTest {
+    @Test fun anActiveAccessCannotDispatchToADifferentInjectedService() {
+        val service = java.net.URI("https://other.invalid/")
+        var opens = 0
+        val client = CtdbDirectClient(CtdbDirectTransport(true, false, emptyMap(), 0, { 1000 }, {}, service,
+            { service.resolve("fixture?toc=$it") }) { opens++; OfflineHttps(it) })
+        failure(Kind.NOT_AUTHORIZED) { client.lookup(directDisc, consent()) }
+        assertEquals(0, opens)
+    }
+
+    @Test fun unconfiguredTransportHasNoEndpointEvenForValidMedia() {
+        failure(Kind.NOT_AUTHORIZED) { CtdbDirectTransport.production.lookupEndpoint(directDisc) }
+    }
+
     @Test fun productionAndRuntimeGatesAreIndependentAndNotBackendPermissions() {
         assertFalse(CtdbDirectPolicy.directLookupAllowed)
         assertFalse(CtdbDirectPolicy.directRecoveryDownloadAllowed)
         failure(Kind.NOT_AUTHORIZED) { CtdbDirectClient().lookup(directDisc, consent()) }
         failure(Kind.NOT_AUTHORIZED) { offlineClient(false, true) { error("not allowed") }.lookup(directDisc, consent()) }
-        failure(Kind.NOT_AUTHORIZED) { offlineClient { error("not allowed") }.lookup(directDisc, CtdbDirectAccess(1) { false }) }
-        failure(Kind.NOT_AUTHORIZED) { offlineClient { error("draft revision") }.lookup(directDisc, CtdbDirectAccess(0) { true }) }
+        failure(Kind.NOT_AUTHORIZED) { offlineClient { error("not allowed") }.lookup(directDisc, CtdbDirectAccess(1, fixtureService) { false }) }
+        failure(Kind.NOT_AUTHORIZED) { offlineClient { error("draft revision") }.lookup(directDisc, CtdbDirectAccess(0, fixtureService) { true }) }
         assertTrue(VerificationDatabase.values().none { it.lookupAllowed || it.recoveryAllowed || it.submissionAllowed })
     }
 
@@ -82,6 +101,17 @@ class CtdbDirectClientTest {
         assertEquals(1, sent.size)
     }
 
+    @Test fun lookupWithEmptyMetadataNeverOpensHttpRecoveryAddress() {
+        val requests = mutableListOf<OfflineHttps>()
+        val client = offlineClient(recovery = true) { url ->
+            OfflineHttps(url, bytes = directXmlWithPlaceholder().toByteArray()).also(requests::add)
+        }
+        val result = client.lookup(directDisc, consent())
+        assertEquals("http://example.invalid/parity/1.bin", result.entries.first().hasParity)
+        assertEquals(lookupUrl, requests.single().url.toString())
+        assertEquals(1, requests.single().sends)
+    }
+
     @Test fun lookupCannotFollowARecoveryRedirectEvenWhenBothGatesAreOpen() {
         val requests = mutableListOf<OfflineHttps>()
         val client = offlineClient(recovery = true) { url ->
@@ -93,9 +123,9 @@ class CtdbDirectClientTest {
     }
 
     @Test fun redirectMustKeepExactEndpointAndLookupIdentity() {
-        for (location in listOf("http://db.cue.tools/", "https://bad.invalid/", "//bad.invalid/lookup2.php",
+        for (location in listOf("http://db.fixture.invalid/", "https://bad.invalid/", "//bad.invalid/lookup2.php",
             lookupUrl.replace("601", "602"), lookupUrl.replace("lookup2", "submit"), lookupUrl.replace("db.", "x@db."),
-            lookupUrl.replace("tools/", "tools:444/"), "$lookupUrl#f", "https://db.cue.tools/../lookup2.php")) {
+            lookupUrl.replace("invalid/", "invalid:444/"), "$lookupUrl#f", "https://db.fixture.invalid/../lookup2.php")) {
             var calls = 0
             val client = offlineClient { calls++; OfflineHttps(it, 302, headers = mapOf("Location" to location)) }
             failure(Kind.PROTOCOL) { client.lookup(directDisc, consent()) }
@@ -139,7 +169,7 @@ class CtdbDirectClientTest {
                     onSend = { if (stop == "redirect") current = false }
                 }
             }
-            failure(Kind.NOT_AUTHORIZED) { client.lookup(directDisc, CtdbDirectAccess(1) { current }) }
+            failure(Kind.NOT_AUTHORIZED) { client.lookup(directDisc, CtdbDirectAccess(1, fixtureService) { current }) }
             assertEquals(if (stop == "send") 0 else 1, sent.sumOf { it.sends })
         }
     }

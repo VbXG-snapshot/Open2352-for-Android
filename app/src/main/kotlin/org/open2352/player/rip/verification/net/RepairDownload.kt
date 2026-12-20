@@ -4,6 +4,7 @@ package org.open2352.player.rip.verification.net
 import org.open2352.player.rip.RipCommitGate
 import org.open2352.player.rip.secure.CompletedPcmAccess
 import org.open2352.player.rip.secure.VerificationDiscLayout
+import org.open2352.player.rip.verification.VerificationJobStore
 import org.open2352.player.rip.verification.ctdb.Ctdb
 import org.open2352.player.rip.verification.digestHex
 import org.open2352.player.rip.verification.pcmBytes
@@ -15,8 +16,8 @@ import java.security.DigestInputStream
 import java.security.MessageDigest
 import java.util.UUID
 
-class RepairPublication(val publisher: RepairCopyPublisher, allowedTracks: Set<Int>, val confirmed: Boolean,
-                        val format: RepairFormat, val accurateRip: AccurateRipCheck? = null) {
+class RepairPublication internal constructor(val publisher: RepairCopyPublisher, allowedTracks: Set<Int>,
+    val confirmed: Boolean, val format: RepairFormat, internal val lease: VerificationJobStore.Lease) {
     internal val tracks = allowedTracks.toSet()
 }
 
@@ -31,7 +32,11 @@ class ExpectedRepair(val layout: VerificationDiscLayout, val candidate: Ctdb.Ent
         require(op.manifestSha256 == manifestSha256 && resultSha256.matches(Regex("[0-9a-f]{64}")))
         require(candidate.confidence >= 2 && candidate.tocId == Ctdb.tocId(layout))
         require(layout.tracks.sumOf { it.pcmBytes } == op.size)
-        if (publish != null) require(publish.confirmed && publish.tracks == layout.tracks.map { it.number }.toSet())
+        if (publish != null) {
+            require(publish.confirmed && publish.tracks == layout.tracks.map { it.number }.toSet())
+            require(publish.lease.jobId == op.jobId && publish.lease.selectedTracks.toSet() == layout.tracks.toSet())
+            require(publish.lease.canProcessIndependently()) { VerificationJobStore.LEGACY_BLOCK }
+        }
     }
 
     internal fun checkHeaders(headers: Map<String, String>, size: Long) {
@@ -73,8 +78,11 @@ class ExpectedRepair(val layout: VerificationDiscLayout, val candidate: Ctdb.Ent
             valid(Ctdb.checksum(layout, sources) { active(); false } == candidate.crc32)
             valid(digest.digest().digestHex() == resultSha256)
             active()
-            return publish?.publisher?.publish(RepairCopyRequest(layout, files, publish.tracks, candidate,
-                true, publish.confirmed, publish.format, publish.accurateRip), gate)
+            if (publish == null) return null
+            // A previously confirmed transfer is not authority to bypass a later binding.
+            require(publish.lease.canProcessIndependently()) { VerificationJobStore.LEGACY_BLOCK }
+            return publish.publisher.publish(RepairCopyRequest(layout, files, publish.tracks, candidate,
+                true, publish.confirmed, publish.format), gate, publish.lease)
         } finally { dir.deleteRecursively() }
     }
 }

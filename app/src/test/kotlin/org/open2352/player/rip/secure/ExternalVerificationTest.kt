@@ -5,6 +5,37 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class ExternalVerificationTest {
+    @Test fun independentVerifierCanReadOnlyTheSuppliedPcmAndReportItsOwnCoverage() {
+        val layout = VerificationDiscLayout(listOf(VerificationTrack(7, 10, 11, true)), 11)
+        val ref = VerificationReference("test-only", "1", VerificationCoverage(10, 11))
+        var opens = 0
+        val request = ExternalVerificationRequest(layout, 7, VerificationOffset.Known(-2),
+            CompletedPcmAccess { opens++; ByteArray(2352).inputStream() }, VerificationCancellation { false })
+        val verifier = ExternalVerifier { input ->
+            if (input == null) return@ExternalVerifier ExternalVerificationResult.NotPerformed
+            if (input.cancellation.isCancelled()) return@ExternalVerifier ExternalVerificationResult.Failed(
+                ExternalVerificationResult.Failure.Cancelled, ref)
+            assertEquals(input.layout.tracks.single().number, input.trackNumber)
+            assertEquals(VerificationOffset.Known(-2), input.offset)
+            input.pcm.open().use { assertEquals(2352, it.readBytes().size) }
+            ExternalVerificationResult.Matched(ref)
+        }
+        assertEquals(ExternalVerificationResult.Matched(ref), verifier.verify(request))
+        assertEquals(ExternalVerificationResult.Failed(ExternalVerificationResult.Failure.Cancelled, ref),
+            verifier.verify(request.copy(trackNumber = null, cancellation = VerificationCancellation { true })))
+        assertSame(ExternalVerificationResult.NotPerformed, verifier.verify(null))
+        assertEquals(1, opens)
+    }
+
+    @Test fun onlyCtdbIsBuiltInAndNoVendorCodeIsPackaged() {
+        assertEquals(listOf("CTDB"), org.open2352.player.rip.verification.VerificationDatabase.entries.map { it.name })
+        for (name in listOf("accuraterip.AccurateRip", "AccurateRipEvidenceStore", "publication.AccurateRipCheck")) {
+            assertThrows(ClassNotFoundException::class.java) {
+                Class.forName("org.open2352.player.rip.verification.$name", false, javaClass.classLoader)
+            }
+        }
+    }
+
     @Test fun offlineDefaultWithNoRequestDoesNotPretendToVerify() {
         assertSame(ExternalVerificationResult.NotPerformed, NotPerformedExternalVerifier.verify(null))
     }

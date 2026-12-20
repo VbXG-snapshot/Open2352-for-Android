@@ -10,7 +10,6 @@ import org.open2352.player.engine.CdPlayer
 import org.open2352.player.meta.AlbumMeta
 import org.open2352.player.meta.MetaProvider
 import org.open2352.player.rip.verification.ctdb.CtdbDirectConsent
-import org.open2352.player.rip.verification.ctdb.CtdbQueryStatus
 import org.open2352.player.rip.verification.jobs.VerificationJobs
 import org.open2352.player.ui.about.AboutCard
 import org.open2352.player.ui.album.DiscAlbumSession
@@ -26,7 +25,7 @@ import org.open2352.player.ui.ripping.*
 open class MainActivity : Activity() {
     private var albumSession = DiscAlbumSession()
     private class Session(val album: DiscAlbumSession, val playback: PlaybackServiceBinding,
-        val rip: RipCoordinator, val ui: AdaptiveUiState)
+        val rip: RipCoordinator, val ui: AdaptiveUiState, val reportExport: VerificationHistory.ReportExport)
     private var pendingUi: AdaptiveUiState? = null
     private var ripDraftToc: org.open2352.player.scsi.Toc? = null
     private var replayingBoundUi = false
@@ -78,7 +77,7 @@ open class MainActivity : Activity() {
             else -> albumSession.toc
         }, draft, editor.captureCoverRequest(), ripDraft,
             screen.cardHost.capturePresentation(), list.firstVisiblePosition, list.getChildAt(0)?.top ?: 0)
-        return Session(albumSession, playback, ripCoordinator, ui)
+        return Session(albumSession, playback, ripCoordinator, ui, verificationHistory.reportExport)
     }
 
     protected override fun onCreate(savedInstanceState: Bundle?) {
@@ -153,9 +152,8 @@ open class MainActivity : Activity() {
         if (retained != null) ripCoordinator = retained.rip
         setupRipDialog(retained != null)
         setupEditDialog()
-        metadataFeedback = org.open2352.player.ui.album.MetadataFeedback(this, albumSession, screen::toast) {
-            startActivityForResult(it, REQ_METADATA_LOG)
-        }
+        metadataFeedback = org.open2352.player.ui.album.MetadataFeedback(this, albumSession, screen::toast,
+            launch = { startActivityForResult(it, REQ_METADATA_LOG) }, dialogShown = screen::dialogShown)
         albumSession.lookupObserver = {
             editor.refreshLookupState()
             metadataFeedback.render()
@@ -191,14 +189,11 @@ open class MainActivity : Activity() {
             resumeStart = ripCoordinator::startWithDelay
         )
         ripCoordinator.attachOutputAccess(outputAccess)
-        verificationHistory = VerificationHistory(this, outputAccess)
+        verificationHistory = VerificationHistory(this, outputAccess,
+            reportExport = retained?.reportExport ?: VerificationHistory.ReportExport(),
+            dialogShown = screen::dialogShown)
         ripCoordinator.attachCtdb(CtdbDirectConsent.shared(this)) { status ->
-            if (activityVisible && !activityDestroyed) screen.toast(when (status) {
-                CtdbQueryStatus.PENDING -> "CTDB：查询中"
-                CtdbQueryStatus.FOUND -> "CTDB：已找到参考记录，待抓轨后比对"
-                CtdbQueryStatus.NOT_LISTED -> "CTDB：未收录"
-                CtdbQueryStatus.FAILED -> "CTDB：预查失败，抓轨后将按授权重试"
-            })
+            if (activityVisible && !activityDestroyed) screen.toast("CTDB：${status.description}")
         }
         about = AboutCard(
             context = this,
@@ -211,6 +206,8 @@ open class MainActivity : Activity() {
             wordmark = { screen.appearance.wordmark() }
         )
         about.bindSettings(findViewById(R.id.btn_settings), ::showVerificationHistory, ::selectTheme)
+        ripCoordinator.onConsentChanged = ::refreshCtdbRevocation
+        refreshCtdbRevocation()
         val settingsState = savedInstanceState?.getBundle("settings_state")
             ?: if (savedInstanceState?.getBoolean("settings_visible") == true) Bundle() else null
         settingsState?.let { about.restore(it, findViewById(R.id.btn_settings)) }
@@ -223,9 +220,7 @@ open class MainActivity : Activity() {
         }
         actions.paintPlayMode()
         screen.paintWordmark(albumSession.albumName())
-        screen.appearance.paintPlayIconColor()
         screen.appearance.applyLightShadows()
-        screen.syncAccentColors()
         screen.appearance.placeholders.restore(savedInstanceState?.getString("placeholder_design"))
         screen.resetMetaViews()
         albumSession.observeMetadata(::metadataChanged)
@@ -305,7 +300,7 @@ open class MainActivity : Activity() {
             card = findViewById(R.id.rip_card),
             menu = findViewById(R.id.rip_menu),
             menuItems = findViewById(R.id.rip_menu_items),
-            colors = { screen.appearance.controls },
+            colors = { screen.appearance.colors },
             confirmed = { ripCoordinator.ripConfirmed },
             onCommitted = ripCoordinator::commitOptions,
             onApplied = { ripCoordinator.appliedOptions() },
@@ -316,10 +311,17 @@ open class MainActivity : Activity() {
             },
             committedOptions = { ripCoordinator.options },
             onVerificationHistory = ::showVerificationHistory,
-            directAvailable = ripCoordinator.directSettingsCommit != null,
+            directService = ripCoordinator.directService,
+            directDownloadAvailable = CtdbDirectConsent.shared(this).downloadEnabled,
             commits = ripCoordinator.directSettingsCommit,
             speedSnapshot = playback::speedSnapshot
         )
+    }
+
+    private fun refreshCtdbRevocation() {
+        val pending = ripCoordinator.directSettingsCommit.revoking
+        about.showCtdbRevocation(ripCoordinator.canRevokeCtdb, pending, ripCoordinator::revokeCtdb)
+        ripSettings.revocationChanged(pending)
     }
 
     private lateinit var verificationHistory: VerificationHistory
@@ -335,7 +337,7 @@ open class MainActivity : Activity() {
             editScrim = screen.editScrim,
             editCard = findViewById(R.id.edit_card),
             mainHandler = mainHandler,
-            accent = { screen.appearance.controls.accent },
+            accent = { screen.appearance.colors.accent },
             busy = actions::busy,
             launchDocument = { documentIntent ->
                 startActivityForResult(documentIntent, REQ_COVER)
@@ -439,6 +441,7 @@ open class MainActivity : Activity() {
                 resumeBatteryRequest()
             }
             VerificationHistory.REQUEST -> verificationHistory.result(resultCode, data)
+            VerificationHistory.EXPORT_REQUEST -> verificationHistory.exportResult(resultCode, data)
             REQ_METADATA_LOG -> metadataFeedback.onDocumentResult(resultCode, data)
             REQ_COVER_FOLDER -> ripCoordinator.onCoverFolderResult(resultCode, data)
             REQ_COVER -> {

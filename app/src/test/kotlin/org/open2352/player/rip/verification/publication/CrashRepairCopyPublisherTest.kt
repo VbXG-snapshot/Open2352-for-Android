@@ -130,6 +130,24 @@ class CrashRepairCopyPublisherTest {
     private fun allocate(album: String) = RipOutputAccess(context, context.getSharedPreferences("repair", 0),
         DiscAlbumSession(), { true }, {}, {}, {}, {}, {}).allocateJob(album)!!
 
+    @Test fun legacyBindingDuringMediaCopyPreventsVisibilityAndCleansOnlyThePendingTrack() {
+        var deleted = 0
+        val media = object : AudioPublication {
+            override fun insert(name: String, mime: String, relativePath: String) = Uri.parse("content://media/1")
+            override fun copy(source: File, uri: Uri, cancelled: () -> Boolean) {
+                File(job, "ar-binding").writeBytes(ByteArray(32))
+            }
+            override fun commit(uri: Uri) = error("A late binding must veto publication")
+            override fun delete(uri: Uri) { deleted++ }
+        }
+        val result = recover { RipOutputJob(it, temp.newFolder(), null, media) }
+        assertTrue(result.failure?.message.orEmpty().contains("旧任务"))
+        assertTrue(result.outputs.isEmpty())
+        assertEquals(1, deleted)
+        assertFalse(File(job, "repair-1.intent").exists())
+        assertTrue(File(job, "1.pcm").isFile)
+    }
+
     @Test fun copyFailureThenRestartReturnsBothUrisWithoutRepeatingFirstInsert() {
         val media = provider.value.apply { failCopy = true }
         fun attempt() = recover(allocate = ::allocate)

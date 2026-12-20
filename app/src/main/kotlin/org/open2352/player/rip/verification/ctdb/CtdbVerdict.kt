@@ -13,9 +13,22 @@ internal data class CtdbVerdict(
     val failure: CtdbDirectException.Kind? = null, val phase: Phase = Phase.COMPARED,
     val selectedId: Long? = null, val format: RepairFormat? = null,
     val outputs: Map<Int, String> = emptyMap(), val details: String = "",
-    val version: String = UUID.randomUUID().toString()
+    val version: String = UUID.randomUUID().toString(),
+    val service: CtdbService? = null, val snapshot: CtdbSnapshot? = null
 ) {
-    enum class Status { FAILED, INCOMPLETE, NOT_LISTED, MATCHED, MISMATCHED }
+    companion object {
+        private const val OFFER = "可尝试修复，需逐次确认"
+        private const val INTERRUPTED = "下载中断，需重新确认"
+
+        private val recoveryPrompt = Regex("^($OFFER|$INTERRUPTED)$", RegexOption.MULTILINE)
+
+        /** Replace only standalone action lines, never paths or the exported snapshot. */
+        fun lookupOnlyText(text: String) = recoveryPrompt.replace(text) {
+            if (it.value == OFFER) "未修复" else "下载中断"
+        }
+    }
+
+    enum class Status { FAILED, INCOMPLETE, NOT_LISTED, MATCHED, MISMATCHED, PARTIAL_REFERENCE }
     enum class Phase { COMPARED, DOWNLOADING, REPAIRING, CANCELLED, FAILED, PARTIAL, PUBLISHED }
     data class Record(val reference: CtdbDirectEntry, val matchCount: Int, val matchOffset: Int?,
                       val repairOffset: Int? = null, val downloadBytes: Int = 0)
@@ -26,7 +39,8 @@ internal data class CtdbVerdict(
     val retryable get() = status == Status.FAILED && failure != CtdbDirectException.Kind.NOT_AUTHORIZED
     // A new click is mandatory after interruption. Once selected, keep that exact
     // record and format: the publication journal reconciles only that operation.
-    val candidates get() = if (status == Status.MISMATCHED && phase != Phase.PUBLISHED) {
+    val candidates get() = if (status == Status.MISMATCHED && phase != Phase.PUBLISHED &&
+        snapshot == null && (service == null || service.protocol == 0)) {
         records.filter { it.reference.entry.checksumSupported && it.reference.entry.profileNote == null &&
             it.repairOffset != null && it.downloadBytes > 0 && (selectedId == null || selectedId == it.reference.recordId) }
     } else emptyList()
@@ -46,15 +60,25 @@ internal data class CtdbVerdict(
         // Re-evaluate the stored profile, not just the old verdict: earlier snapshots
         // could attach another record's CRC hit to an unverified window.
         val comparable = records.filter { it.reference.entry.checksumSupported }
-        val complete = comparable.size == records.size && status in listOf(Status.MATCHED, Status.MISMATCHED)
+        val mirror = service?.takeIf { it.protocol == CtdbMirror.PROTOCOL }
+        val complete = comparable.size == records.size && status in listOf(Status.MATCHED, Status.MISMATCHED) &&
+            (mirror == null && snapshot == null || snapshot?.complete == true)
         val profileLines = mutableSetOf<String>()
+        if (mirror != null) {
+            appendLine("CTDB 自建镜像：${mirror.origin.host} · 运营方：${mirror.operator} · 协议 ${mirror.protocol}")
+            if (snapshot == null) appendLine("数据版本与完整性未知")
+            else appendLine("数据版本 ${snapshot.version} · " + if (snapshot.complete) "镜像完整" else "镜像不完整或结果已过滤")
+        }
         append("CTDB：")
         appendLine(when {
             records.isNotEmpty() && comparable.isEmpty() -> "CRC 窗口不受支持，未比对"
             status == Status.FAILED -> failure?.reason() ?: "查询失败"
             status == Status.INCOMPLETE -> "整盘覆盖不足，未比对"
-            status == Status.NOT_LISTED -> "未收录"
-            status == Status.MATCHED && comparable.any { it.matchCount > 0 } -> "整盘校验通过 · 原始抓轨未修复"
+            status == Status.NOT_LISTED -> if (mirror == null) "未收录" else "本镜像无对应参考"
+            status == Status.MATCHED && comparable.any { it.matchCount > 0 } ->
+                if (mirror != null) "整盘 CRC 与镜像记录匹配 · 原始抓轨未修复" else "整盘校验通过 · 原始抓轨未修复"
+            status == Status.PARTIAL_REFERENCE && records.isEmpty() -> "本次返回无参考，无法判断完整结果"
+            status == Status.PARTIAL_REFERENCE -> "仅所返回的可比记录不匹配，无法判断完整结果"
             !complete -> "可比对的记录均不匹配，其他记录未比对"
             else -> "整盘不匹配"
         })
@@ -95,8 +119,8 @@ internal data class CtdbVerdict(
         }
         if (selectedId != null && !selectedUnsupported) appendLine("已选记录 $selectedId · $format")
         append(when (phase) {
-            Phase.COMPARED -> if (candidates.isNotEmpty()) "可尝试修复，需逐次确认" else "未修复"
-            Phase.DOWNLOADING -> "下载中断，需重新确认"
+            Phase.COMPARED -> if (candidates.isNotEmpty()) OFFER else "未修复"
+            Phase.DOWNLOADING -> INTERRUPTED
             Phase.REPAIRING -> "修复中断，发布状态未知；请核对副本，不重复发布"
             Phase.CANCELLED -> "本次操作已取消"
             Phase.FAILED -> "本次操作失败：${failure?.reason() ?: "修复、复验或写入失败"}"

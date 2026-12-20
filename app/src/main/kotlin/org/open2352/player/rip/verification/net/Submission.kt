@@ -5,13 +5,11 @@ import org.open2352.player.rip.secure.ExtractionMode
 import org.open2352.player.rip.secure.LocalConsistency
 import org.open2352.player.rip.secure.PublicationPolicy
 import org.open2352.player.rip.secure.VerificationCancellation
-import org.open2352.player.rip.secure.VerificationOffset
 import org.open2352.player.rip.verification.CaptureManifest
 import org.open2352.player.rip.verification.PcmArtifact
 import org.open2352.player.rip.verification.VerificationDatabase
 import org.open2352.player.rip.verification.VerificationEligibility
 import org.open2352.player.rip.verification.VerificationJobStore
-import org.open2352.player.rip.verification.accuraterip.AccurateRip
 import org.open2352.player.rip.verification.checkActive
 import org.open2352.player.rip.verification.ctdb.Ctdb
 
@@ -52,9 +50,7 @@ class Submission private constructor(internal val disc: Lookup, private val payl
                 PublicationPolicy.entries.none { it.name == fields["policy"] }) return null
             val generation = fields.getValue("generation").toLongOrNull() ?: return null
             if (generation < 0 || generation.toString() != fields["generation"]) return null
-            val ar = fields.getValue("ar").toBooleanStrictOrNull() ?: return null
-            val ctdb = fields.getValue("ctdb").toBooleanStrictOrNull() ?: return null
-            if (!(if (database == VerificationDatabase.ACCURATE_RIP) ar else ctdb)) return null
+            if (!lease.canProcessIndependently() || fields["ar"] != "false" || fields["ctdb"] != "true") return null
             val offset = fields.getValue("offset").toIntOrNull() ?: return null
             if (offset !in -100000..100000 || offset.toString() != fields["offset"]) return null
 
@@ -73,16 +69,9 @@ class Submission private constructor(internal val disc: Lookup, private val payl
                 for (artifact in tracks) {
                     val number = artifact.track.number
                     appendLine("$number:${artifact.length}:${artifact.sha256}:${artifact.quality}")
-                    if (database == VerificationDatabase.ACCURATE_RIP) {
-                        val sums = AccurateRip.checksum(layout, number, sources, VerificationOffset.Known(offset), cancellation)
-                            ?: return null
-                        appendLine("v1=${sums.v1}:v2=${sums.v2}")
-                    }
                 }
-                if (database == VerificationDatabase.CTDB) {
-                    if (offset !in -5880..5880) return null
-                    appendLine("crc=${Ctdb.checksum(layout, sources, cancellation) ?: return null}")
-                }
+                if (offset !in -5880..5880) return null
+                appendLine("crc=${Ctdb.checksum(layout, sources, cancellation) ?: return null}")
             }
             cancellation.checkActive()
             if (lease.expiresAtMillis <= System.currentTimeMillis()) return null

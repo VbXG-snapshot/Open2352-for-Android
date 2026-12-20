@@ -35,6 +35,7 @@ class SelectorMenu(
         var value = 0
         var selectable = true
     }
+    private var selectedLabel: TextView? = null
     private var animator: ValueAnimator? = null
     private var generation = 0
     private var closing = false
@@ -95,6 +96,7 @@ class SelectorMenu(
             val label = TextView(context)
             label.text = item.label
             label.textSize = 16f
+            if (item.on) selectedLabel = label
             label.setTextColor(if (item.on) accent() else fg)
             Fonts.bindMixed(label, 400)
             row.addView(label, LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f))
@@ -118,7 +120,11 @@ class SelectorMenu(
         menu.alpha = 0f
         outside.visibility = View.VISIBLE
         menu.visibility = View.VISIBLE
-        val current = generation
+        scheduleReveal()
+    }
+
+    private fun scheduleReveal() {
+        val current = ++generation
         menu.viewTreeObserver.addOnPreDrawListener(object : ViewTreeObserver.OnPreDrawListener {
             override fun onPreDraw(): Boolean {
                 menu.viewTreeObserver.removeOnPreDrawListener(this)
@@ -127,6 +133,15 @@ class SelectorMenu(
             }
         })
     }
+
+    fun refreshAccent() {
+        if (!visible || closing) return
+        selectedLabel?.setTextColor(accent())
+        highlight(key)
+        // Invalidate only a pending first frame. Never restart an active reveal or rebuild rows.
+        if (menu.alpha == 0f && animator == null) scheduleReveal()
+    }
+
     fun close() {
         if (visible && !closing) {
             closing = true
@@ -169,6 +184,7 @@ class SelectorMenu(
         menu.clipBounds = null
         menu.alpha = 1f
         menuItems.isEnabled = true
+        selectedLabel = null
         menuItems.removeAllViews()
         key = null
         anchor = null

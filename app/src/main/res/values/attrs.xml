@@ -12,4 +12,9 @@
     <attr name="cScroll" format="color" />
     <attr name="cGesture" format="color" />
     <attr name="cWell" format="color" />
+
+    <declare-styleable name="CheckBoxAccent">
+        <attr name="android:disabledAlpha" />
+        <attr name="android:colorControlNormal" />
+    </declare-styleable>
 </resources>

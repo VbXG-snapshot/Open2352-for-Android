@@ -207,7 +207,7 @@ class RipOutputAccessTest {
         assertEquals(1, f.storageRequests)
     }
 
-    @Test @Config(sdk = [21]) fun api21AllocatesLegacyFilesWithoutMediaStoreOrRuntimePermission() {
+    @Test @Config(sdk = [21, 22]) fun api21AllocatesLegacyFilesWithoutMediaStoreOrRuntimePermission() {
         val f = Fixture()
         assertFalse(f.access.requestStorageIfNeeded())
         val first = f.access.allocateJob("Legacy album")!!
@@ -219,6 +219,15 @@ class RipOutputAccessTest {
         first.close(); second.close()
         assertEquals(source, output.legacyFile); assertNull(output.uri)
         assertTrue(source.exists()); assertEquals(first.legacyDirectory!!.absolutePath, output.displayLocation)
+        val store = org.open2352.player.rip.verification.VerificationJobStore(f.context.noBackupFilesDir)
+        val track = org.open2352.player.rip.secure.VerificationTrack(1, 0, 1, true)
+        val id = store.begin(listOf(track)).use {
+            it.beginTrack(1); it.write(ByteArray(2352)); it.published(source.absolutePath, "local")
+            it.commit("v=1;ar=false;ctdb=true;source=original;layout=1:16:0|170:16:1")
+        }
+        assertTrue(File(f.context.noBackupFilesDir, "verification-jobs/$id/1.pcm").isFile)
+        assertEquals(mapOf(id to true), store.cleanup(Long.MAX_VALUE))
+        assertEquals("legacy", source.readText())
     }
 
     @Test fun directoryNamesDefaultSanitizeAndSuffixWithoutOverwriting() {

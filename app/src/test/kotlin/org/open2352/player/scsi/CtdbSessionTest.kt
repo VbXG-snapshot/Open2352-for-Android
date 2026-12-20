@@ -18,7 +18,7 @@ class CtdbSessionTest {
     private val disc = Toc.parse(formatted)
     private val queued = mutableListOf<Runnable>()
     private val inline = Executor { it.run() }
-    private val local = CtdbLocalChoices(false, true, true)
+    private val local = CtdbLocalChoices(false, true)
     private fun consent(lookup: Boolean = true, download: Boolean = true) = CtdbDirectConsent(
         { folder.root }, lookup, download, CtdbLookupRepository(offlineClient { error("No send") },
             Executor { queued.add(it) }), inline, trustedSession = { false })
@@ -46,7 +46,7 @@ class CtdbSessionTest {
         val script = Script(formatted)
         val toc = script.drive.beforeSnapshotInstalled { script.drive.readToc() }
         val owner = consent()
-        val choice = owner.commit(CtdbDirectChoice.confirmed(local))!!
+        val choice = owner.commit(fixtureChoice(local))!!
         val events = CtdbPrefetch(owner) { fail() }
         events.media(toc, 19)
         assertNull(events.capture(choice))
@@ -142,9 +142,10 @@ class CtdbSessionTest {
     }
 
     @Test fun optInProofUnlocksOneAsyncLookupAndOneBoundCaptureOnlyForItsMedia() {
-        val owner = consent()
+        val owner = consent(lookup = true, download = false)
         val events = CtdbPrefetch(owner) { fail() }
-        val choice = owner.commit(CtdbDirectChoice.confirmed(local))!!
+        val choice = owner.commit(fixtureChoice(local))
+        assertNotNull(choice)
         events.media(disc, 19)
         assertNull(events.capture(choice))
         assertNull(events.preparePreflight(choice, Toc.parse(formatted), 19))
@@ -169,15 +170,15 @@ class CtdbSessionTest {
     }
 
     @Test fun revokedStaleOrDisabledOptInCannotTriggerUsbOrPublishProof() {
-        for (owner in listOf(consent(false, true), consent(true, false), consent(false, false))) {
+        for (owner in listOf(consent(false, true), consent(false, false))) {
             val events = CtdbPrefetch(owner) { fail() }
-            val choice = owner.commit(CtdbDirectChoice.confirmed(local))
+            val choice = owner.commit(fixtureChoice(local))
             events.media(disc, 19)
             assertNull(events.preparePreflight(choice, disc, 19))
         }
         val owner = consent()
         val events = CtdbPrefetch(owner) { fail() }
-        val choice = owner.commit(CtdbDirectChoice.confirmed(local))!!
+        val choice = owner.commit(fixtureChoice(local))!!
         events.media(disc, 19)
         val first = events.preparePreflight(choice, disc, 19)!!
         val script = Script(session)

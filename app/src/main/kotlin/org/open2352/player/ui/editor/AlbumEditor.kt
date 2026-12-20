@@ -14,6 +14,7 @@ import org.open2352.player.ui.Fonts
 import org.open2352.player.ui.ThemeUtils
 import org.open2352.player.ui.TrackAdapter
 import org.open2352.player.ui.album.DiscAlbumSession
+import org.open2352.player.ui.appearance.setActionAccent
 import org.open2352.player.ui.overlay.CardHost
 
 /** Owns the ephemeral editor; committed metadata remains exclusively in DiscAlbumSession. */
@@ -388,26 +389,17 @@ class AlbumEditor(
         parent.addView(input, lp)
     }
     private fun applyFieldBg(input: EditText, focused: Boolean) {
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-            val shape = GradientDrawable()
-            shape.shape = GradientDrawable.RECTANGLE
-            shape.setStroke(
-                if (focused) 2 else 1,
-                if (focused) accent() else ThemeUtils.themeColor(context, R.attr.cMuted)
-            )
-            val layers = LayerDrawable(arrayOf<Drawable>(shape))
-            val off = ThemeUtils.dp(context, if (focused) 3f else 2f)
-            layers.setLayerInset(0, -off, -off, -off, 0)
-            input.background = layers
-        } else {
-            input.setBackgroundResource(R.drawable.field_bg)
+        val shape = GradientDrawable()
+        shape.setStroke(if (focused) 2 else 1, if (focused) accent() else ThemeUtils.themeColor(context, R.attr.cMuted))
+        val off = ThemeUtils.dp(context, if (focused) 3f else 2f)
+        input.background = LayerDrawable(arrayOf<Drawable>(shape)).apply {
+            setLayerInset(0, -off, -off, -off, 0)
         }
     }
     fun refreshAccent() {
-        editCancelBtn.setTextColor(accent())
-        editSaveBtn.setTextColor(accent())
-        editCoverBtn.setTextColor(accent())
-        refreshButton.setTextColor(accent())
+        for (action in listOf(editCancelBtn, editSaveBtn, editCoverBtn, refreshButton)) {
+            action.setActionAccent(accent())
+        }
         if (editCard.visibility == View.VISIBLE) refreshFieldColors(editFields)
     }
     private fun refreshFieldColors(group: ViewGroup) {

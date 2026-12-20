@@ -31,7 +31,7 @@ class VerificationEligibilityTest {
         assertNotNull(job.submissionBlock(true, false, true, true))
         assertNotNull(job.submissionBlock(true, true, false, true))
         assertNotNull(job.submissionBlock(true, true, true, false))
-        assertNull(job.submissionBlock(true, true, true, true))
+        assertNotNull("Read-only even when all simulated evidence is present", job.submissionBlock(true, true, true, true))
     }
 
     @Test fun noServiceIsApprovedInThisBuild() {

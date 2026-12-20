@@ -15,6 +15,23 @@ import org.robolectric.annotation.Config
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [21, 22, 23, 24, 25, 29, 37])
 class CtdbDirectTlsTest {
+    @Test fun v2BadReferenceAppliesOnlyToItsLayoutEvenWithRetryAfter() {
+        val mirror = CtdbMirror(fixtureService.host, mirrorOperator) { "test-._~".repeat(4) }
+        val access = CtdbDirectAccess(1, mirror.service) { true }
+        var opens = 0
+        val client = CtdbDirectClient(CtdbDirectTransport.readOnly(mirror, true, { fail("no backoff") }) { url ->
+            if (++opens == 1) OfflineHttps(url, 502, headers = mapOf("Content-Type" to "application/json",
+                "Retry-After" to "60")).apply {
+                errorBody = """{"version":2,"status":"BAD_REFERENCE"}""".byteInputStream()
+            } else OfflineHttps(url, headers = mirrorHeaders)
+        })
+        failure(CtdbDirectException.Kind.PROTOCOL) { client.lookup(directDisc, access) }
+        val next = org.open2352.player.rip.secure.VerificationDiscLayout(listOf(
+            directDisc.tracks.first().copy(endLbaExclusive = 450000)), 450000)
+        assertTrue(client.lookup(next, access).entries.isEmpty())
+        assertEquals(2, opens)
+    }
+
     @Test fun platformTrustAndHostnameChecksRemainInPlaceForBothHosts() {
         val factory = HttpsURLConnection.getDefaultSSLSocketFactory()
         val verifier = HttpsURLConnection.getDefaultHostnameVerifier()

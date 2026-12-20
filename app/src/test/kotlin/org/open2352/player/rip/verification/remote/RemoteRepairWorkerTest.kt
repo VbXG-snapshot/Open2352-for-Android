@@ -11,6 +11,7 @@ import org.open2352.player.rip.RipOutputJob
 import org.open2352.player.rip.secure.VerificationDiscLayout
 import org.open2352.player.rip.secure.VerificationTrack
 import org.open2352.player.rip.verification.VerificationJobStore
+import org.open2352.player.rip.verification.bindHistoricalCheckpoint
 import org.open2352.player.rip.verification.ctdb.Ctdb
 import org.open2352.player.rip.verification.net.*
 import org.open2352.player.rip.verification.publication.RepairCopyPublisher
@@ -105,6 +106,15 @@ class RemoteRepairWorkerTest {
         assertTrue(requests.isEmpty())
     }
 
+    @Test fun retiredBindingPreventsEvenPreviouslyConfirmedFixtureProcessing() = background {
+        val approved = worker.prepare(job, candidate, sha(corrected), 200).confirm(true)
+        temp.root.resolve("verification-jobs/$job/checkpoint").bindHistoricalCheckpoint()
+        assertThrows(IllegalArgumentException::class.java) { worker.prepare(job, candidate, sha(corrected), 200) }
+        assertThrows(IllegalArgumentException::class.java) { approved.uploadOrResume() }
+        assertThrows(IllegalArgumentException::class.java) { approved.download() }
+        assertTrue(requests.isEmpty())
+    }
+
     @Test fun rejectsIneligibleCaptureAndMissingOrWrongEvidenceBeforeConsent() = background {
         for (bad in listOf(capture("not-a-manifest"), capture(metadata.replace("original", "derived")),
             capture(metadata.replace("ctdb=true", "ctdb=false")), capture(metadata.replace("failed=0", "failed=1")),
@@ -164,6 +174,27 @@ class RemoteRepairWorkerTest {
             action.download(publisher = RepairCopyPublisher { error("confirmation replayed") })
         }
         assertEquals(listOf("POST", "GET", "PUT", "POST", "GET", "PUT", "GET", "POST", "GET"), requests.map { it.method })
+        assertTrue(store.delete(job))
+    }
+
+    @Test fun bindingAppearingInTheResultResponseStopsPublicationBeforeAllocation() = background {
+        val action = worker.prepare(job, candidate, sha(corrected), 200, RepairFormat.WAV).confirm(true)
+        val dir = temp.root.resolve("verification-jobs/$job")
+        val original = dir.resolve("1.pcm").readBytes()
+        reply = { request ->
+            if (request.method == "POST") session("REPAIRED") else {
+                dir.resolve("checkpoint").bindHistoricalCheckpoint()
+                result(corrected)
+            }
+        }
+        val out = temp.newFolder()
+        var allocations = 0
+        val publisher = RepairCopyPublisher { allocations++; RipOutputJob("copy", out, out, null) }
+        assertThrows(IllegalArgumentException::class.java) { action.download(publisher = publisher) }
+        assertEquals(listOf("POST", "GET"), requests.map { it.method })
+        assertEquals(0, allocations)
+        assertTrue(out.list()!!.isEmpty())
+        assertArrayEquals(original, dir.resolve("1.pcm").readBytes())
         assertTrue(store.delete(job))
     }
 

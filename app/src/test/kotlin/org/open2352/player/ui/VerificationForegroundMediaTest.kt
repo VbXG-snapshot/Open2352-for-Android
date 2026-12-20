@@ -53,7 +53,7 @@ class VerificationForegroundMediaTest : MainActivityFixture() {
         click(R.id.btn_rip); main.idleFor(1, TimeUnit.SECONDS); click(R.id.rip_confirm)
         main.idleFor(1, TimeUnit.SECONDS); awaitHandoff()
         assertEquals(1, ripStarts)
-        val choice = consent.commit(CtdbDirectChoice.confirmed(CtdbLocalChoices(true, false, true)))!!
+        consent.commit(fixtureChoice(CtdbLocalChoices(true, true)))!!
         val raw = "1:16:0|2:16:300|170:16:601"
         val id = VerificationJobStore(root).begin(directDisc.tracks).use { sink ->
             for (track in directDisc.tracks) {
@@ -61,7 +61,7 @@ class VerificationForegroundMediaTest : MainActivityFixture() {
                 sink.write(ByteArray((track.endLbaExclusive - track.beginLba) * 2352))
                 sink.published("original-${track.number}.wav", "local")
             }
-            CtdbDirectStateV1.bind(root, sink, raw, choice.revision, CtdbQueryStatus.PENDING)
+            CtdbDirectStateV2.bind(root, sink, raw, consent.access()!!, CtdbQueryStatus.PENDING)
             sink.commit("v=1;generation=3;mode=SafeLocalConsistency;policy=AllowLocalConsistency;source=original;" +
                 "offset=unknown;ar=false;ctdb=true;failed=0;layout=$raw")
         }

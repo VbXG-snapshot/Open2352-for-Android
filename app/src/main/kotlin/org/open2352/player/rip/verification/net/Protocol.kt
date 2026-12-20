@@ -3,7 +3,6 @@ package org.open2352.player.rip.verification.net
 
 import org.open2352.player.rip.secure.VerificationDiscLayout
 import org.open2352.player.rip.verification.VerificationDatabase
-import org.open2352.player.rip.verification.accuraterip.AccurateRip
 import org.open2352.player.rip.verification.ctdb.Ctdb
 import org.open2352.player.rip.verification.digestHex
 import java.io.IOException
@@ -44,10 +43,7 @@ class Consent private constructor(private val fingerprint: String, private val o
 }
 
 class Lookup(jobId: String, database: VerificationDatabase, layout: VerificationDiscLayout) : Operation(jobId, database) {
-    private val id = requireNotNull(when (database) {
-        VerificationDatabase.ACCURATE_RIP -> AccurateRip.discId(layout)
-        VerificationDatabase.CTDB -> Ctdb.tocId(layout)
-    })
+    private val id = requireNotNull(Ctdb.tocId(layout))
     internal val toc = layout.tracks.map { it.beginLba } + layout.leadOutLba
     init { require(layout.leadOutLba <= 450000) }
     override val body = """{"version":1,"database":"$database","discId":"$id","toc":$toc}"""
@@ -104,10 +100,7 @@ internal object Replies {
             val item = record.matchAt(text, pos) ?: invalid()
             val (track, crc, version, confidence, offset) = item.destructured
             val ref = Reference(track.toInt(), crc.toLong(16), version.toInt(), confidence.toIntOrNull() ?: invalid(), offset.toInt())
-            valid(ref.offset in -100000..100000 && when (op.database) {
-                VerificationDatabase.CTDB -> ref.track == 0 && ref.version == 1
-                VerificationDatabase.ACCURATE_RIP -> ref.track in 1 until op.toc.size
-            })
+            valid(ref.offset in -100000..100000 && ref.track == 0 && ref.version == 1)
             records += ref
             pos += item.value.length
         }

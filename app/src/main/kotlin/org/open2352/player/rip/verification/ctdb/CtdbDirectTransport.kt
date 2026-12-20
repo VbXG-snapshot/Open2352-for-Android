@@ -24,28 +24,49 @@ import org.open2352.player.rip.verification.ctdb.CtdbRecoveryDownload.Payload
 
 /** Separate from the JSON/Bearer transport. An alternative release policy requires
  * an explicit connection factory; no production constructor accepts gate overrides. */
-internal class CtdbDirectTransport(
-    private val lookupAllowed: Boolean,
+internal class CtdbDirectTransport private constructor(
+    internal val lookupAllowed: Boolean,
     private val recoveryAllowed: Boolean,
     private val recoveryPaths: Map<String, String>,
     val cacheMillis: Long,
     val now: () -> Long,
     private val delay: (Long) -> Unit,
-    private val open: (URL) -> HttpsURLConnection
+    val service: CtdbService?,
+    private val endpoint: (String) -> URI,
+    private val open: (URL) -> HttpsURLConnection,
+    val mirror: CtdbMirror?
 ) {
+    // Legacy XML and recovery fixtures must supply their own connection boundary.
+    constructor(lookupAllowed: Boolean, recoveryAllowed: Boolean, recoveryPaths: Map<String, String>,
+                cacheMillis: Long, now: () -> Long, delay: (Long) -> Unit, service: URI,
+                endpoint: (String) -> URI, open: (URL) -> HttpsURLConnection) : this(lookupAllowed,
+        recoveryAllowed, recoveryPaths, cacheMillis, now, delay, CtdbService.injected(service), endpoint, open, null)
+
     companion object {
-        val origin: URI = URI("https://db.cue.tools/")
-        // Proposed endpoint only. No verified recovery host/path or caching permission.
-        val production = CtdbDirectTransport(CtdbDirectPolicy.directLookupAllowed,
-            CtdbDirectPolicy.directRecoveryDownloadAllowed, emptyMap(), 0,
-            System::currentTimeMillis, Thread::sleep) { it.openConnection() as HttpsURLConnection }
+        // This is the only real socket factory. Its target is a release decision, not an argument.
+        val production = readOnly(CtdbDirectPolicy.mirror, CtdbDirectPolicy.directLookupAllowed) {
+            it.openConnection() as HttpsURLConnection
+        }
+
+        fun readOnly(mirror: CtdbMirror?, released: Boolean, delay: (Long) -> Unit = Thread::sleep,
+                     open: (URL) -> HttpsURLConnection): CtdbDirectTransport {
+            val target = mirror?.takeIf { released && it.hasBearerProvider }
+            // A snapshot isn't known before dispatch. Never enable the completed-result cache,
+            // even if this response advertises max-age. A capture receipt is separately scoped.
+            return CtdbDirectTransport(target != null, false, emptyMap(), 0, System::currentTimeMillis,
+                delay, target?.service, { toc -> target?.endpoint(toc) ?: throw CtdbDirectException(Kind.NOT_AUTHORIZED) },
+                open, target)
+        }
     }
+
+    private val origin get() = service?.origin ?: throw CtdbDirectException(Kind.NOT_AUTHORIZED)
 
     private val slots = Semaphore(2)
     @Volatile private var retryAt = 0L
 
     fun authorize(access: CtdbDirectAccess, recovery: Boolean = false) {
-        if (!lookupAllowed || (recovery && !recoveryAllowed)) throw CtdbDirectException(Kind.NOT_AUTHORIZED)
+        if (service != access.service || !lookupAllowed || (recovery && (!recoveryAllowed || !access.recoveryAllowed)))
+            throw CtdbDirectException(Kind.NOT_AUTHORIZED)
         access.checkActive()
     }
 
@@ -58,8 +79,12 @@ internal class CtdbDirectTransport(
         return uri
     }
 
-    fun lookupEndpoint(layout: VerificationDiscLayout): URI = origin.resolve(
-        "/lookup2.php?version=3&ctdb=1&fuzzy=0&metadata=none&toc=${directToc(layout)}")
+    fun lookupEndpoint(layout: VerificationDiscLayout): URI {
+        val target = endpoint(directToc(layout))
+        CtdbDirectTls.validate(target)
+        ctdbRequire(target.rawAuthority == origin.rawAuthority)
+        return target
+    }
 
     /** The caller supplies a layout, never an arbitrary URI, range or headers. */
     fun lookup(layout: VerificationDiscLayout, access: CtdbDirectAccess,
@@ -139,7 +164,7 @@ internal class CtdbDirectTransport(
                 if (recovery != null) {
                     recoveryUri(target.toString())
                     recovery.payload.source?.let { ctdbRequire(target == it) }
-                } else ctdbRequire(target.host == origin.host && target.rawPath == start.rawPath &&
+                } else ctdbRequire(target.rawAuthority == origin.rawAuthority && target.rawPath == start.rawPath &&
                     target.rawQuery == start.rawQuery)
                 val remaining = retryAt - now()
                 if (remaining > 0) throw CtdbDirectException(Kind.RATE_LIMITED, remaining)
@@ -152,6 +177,7 @@ internal class CtdbDirectTransport(
                         conn.connectTimeout = minOf(conn.connectTimeout, budget)
                         conn.readTimeout = minOf(conn.readTimeout, budget)
                         conn.setRequestProperty("Accept-Encoding", if (recovery != null) "identity" else "gzip")
+                        mirror?.configure(conn)
                         if (recovery != null) {
                             conn.setRequestProperty("Range", recovery.payload.range)
                             recovery.payload.etag?.let { conn.setRequestProperty("If-Range", it) }
@@ -165,10 +191,15 @@ internal class CtdbDirectTransport(
                             ctdbRequire(conn.url.toString() == target.toString())
                             when (code) {
                                 301, 302, 303, 307, 308 -> {
-                                    ctdbRequire(++redirects <= 3)
+                                    ctdbRequire(mirror == null && ++redirects <= 3)
                                     target = CtdbDirectTls.resolve(target, conn.singleHeader("Location"))
                                 }
                                 429, in 500..599 -> {
+                                    if (code == 502 && mirror != null) {
+                                        val rejected = mirror.badReference(conn, ::check)
+                                        check()
+                                        if (rejected) throw CtdbDirectException(Kind.PROTOCOL)
+                                    }
                                     val header = conn.singleHeader("Retry-After")
                                     if (code == 429 || header != null) throttle(header)
                                     throw CtdbDirectException(Kind.SERVER)

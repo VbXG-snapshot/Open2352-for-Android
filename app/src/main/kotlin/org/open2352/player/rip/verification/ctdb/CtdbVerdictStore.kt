@@ -35,7 +35,7 @@ internal class CtdbVerdictStore(private val root: File) {
         val bytes = ByteArrayOutputStream()
         DataOutputStream(bytes).use { out ->
             with(state) {
-                out.writeInt(1)
+                out.writeInt(2)
                 out.writeUTF(jobId); out.writeUTF(version); out.writeLong(revision)
                 out.writeUTF(captureDigest); out.writeLong(expiresAtMillis); out.writeLong(pcmBytes)
                 out.writeUTF(status.name); out.writeUTF(failure?.name.orEmpty()); out.writeUTF(phase.name)
@@ -60,6 +60,12 @@ internal class CtdbVerdictStore(private val root: File) {
                 for ((number, location) in outputs) { out.writeInt(number); out.writeUTF(location) }
                 val text = details.toByteArray()
                 out.writeInt(text.size); out.write(text)
+                out.writeBoolean(service != null)
+                if (service != null) {
+                    out.writeUTF(service.origin.toASCIIString()); out.writeUTF(service.operator); out.writeInt(service.protocol)
+                }
+                out.writeBoolean(snapshot != null)
+                if (snapshot != null) { out.writeUTF(snapshot.version); out.writeBoolean(snapshot.complete) }
             }
         }
         check(bytes.size() <= MAX_BYTES)
@@ -92,7 +98,8 @@ internal class CtdbVerdictStore(private val root: File) {
     }
 
     private fun decode(id: String, input: DataInputStream): CtdbVerdict = with(input) {
-        require(readInt() == 1 && readUTF() == id)
+        val schema = readInt()
+        require(schema in 1..2 && readUTF() == id)
         val version = readUTF().also { require(VerificationQueue.validId(it)) }
         val revision = readLong().also { require(it > 0) }
         val digest = readUTF()
@@ -122,8 +129,13 @@ internal class CtdbVerdictStore(private val root: File) {
         require(records.distinctBy { it.reference.recordId }.size == records.size)
         val outputs = List(count(99)) { readInt() to readUTF() }.toMap()
         val details = ByteArray(count(MAX_BYTES)).also(input::readFully).decodeToString(throwOnInvalidSequence = true)
+        // v1 remains displayable, but has no service identity and cannot authorize a retry.
+        val service = if (schema == 2 && readBoolean()) CtdbService(java.net.URI.create(readUTF()), readUTF(), readInt()) else null
+        val snapshot = if (schema == 2 && readBoolean()) CtdbSnapshot(readUTF(), readBoolean()) else null
+        require(snapshot == null || service?.protocol == CtdbMirror.PROTOCOL)
         require(available() == 0 && (selected == null) == (format == null))
-        CtdbVerdict(id, revision, digest, expiry, size, status, records, failure, phase, selected, format, outputs, details, version)
+        CtdbVerdict(id, revision, digest, expiry, size, status, records, failure, phase, selected, format, outputs, details,
+            version, service, snapshot)
     }
 
     private companion object { const val MAX_BYTES = 3 * 1024 * 1024 }

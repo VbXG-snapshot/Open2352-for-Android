@@ -35,7 +35,7 @@ class CtdbAcquisitionTest {
     private val queued = mutableListOf<Runnable>()
     private val owner = CtdbDirectConsent({ dir.root }, true, true,
         CtdbLookupRepository(offlineClient { error("No real network") }, Executor { queued.add(it) }), Executor { it.run() })
-    private val draft = CtdbDirectChoice.confirmed(CtdbLocalChoices(false, false, false))
+    private val draft = fixtureChoice(CtdbLocalChoices(false, false))
     private val seen = mutableListOf<Toc>()
     private val events = CtdbPrefetch(owner) { fail("Should not execute network") }
     private lateinit var player: CdPlayer

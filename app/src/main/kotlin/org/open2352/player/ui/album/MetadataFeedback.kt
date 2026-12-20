@@ -12,7 +12,8 @@ import org.open2352.player.meta.MetadataReport
 
 /** Presentation attaches to the retained session; reports never retain an Activity. */
 class MetadataFeedback(private val activity: Activity, private val session: DiscAlbumSession,
-    private val toast: (String?) -> Unit, private val launch: (Intent) -> Unit) {
+    private val toast: (String?) -> Unit, private val launch: (Intent) -> Unit,
+    private val dialogShown: (AlertDialog) -> Unit = {}) {
     private var dialog: AlertDialog? = null
     private var showing: MetadataReport? = null
     private var active = false
@@ -36,6 +37,7 @@ class MetadataFeedback(private val activity: Activity, private val session: Disc
                 d.setOnDismissListener { dialog = null; showing = null }
                 d.show()
                 org.open2352.player.ui.Fonts.bindDialog(d)
+                dialogShown(d)
             }
     }
     private fun dismissReport(report: MetadataReport) { if (session.pendingReport === report) session.pendingReport = null }

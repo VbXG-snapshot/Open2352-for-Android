@@ -71,10 +71,13 @@ class SubmissionQueue(noBackupFilesDir: File, private val capacity: Int = 256) {
         val text = path.readText()
         val fields = text.split('\n')
         require(sha(text.substringBeforeLast('\n')) == fields.last())
+        // Never reinterpret a retired or unknown database as the only remaining one.
+        // Reject it before looking up a capture, decoding a TOC or issuing a receipt.
+        require(fields.getOrNull(3) == VerificationDatabase.CTDB.name)
         if (fields.first() == "3") {
             val denied = state == SubmissionState.NOT_AUTHORIZED
             require(fields.size == (if (denied) 7 else 6) && fields[1] == state.name && fields[4] == key)
-            val ref = Reference(fields[2], VerificationDatabase.valueOf(fields[3]), key)
+            val ref = Reference(fields[2], VerificationDatabase.CTDB, key)
             val receipt = if (denied) {
                 require(keyPattern.matches(fields[5]))
                 SubmissionReceipt(fields[5], state)
@@ -94,7 +97,7 @@ class SubmissionQueue(noBackupFilesDir: File, private val capacity: Int = 256) {
         val toc = fields[4].split(',').map(String::toInt)
         require(toc.size in 2..100)
         val tracks = List(toc.size-1) { VerificationTrack(it+1, toc[it], toc[it+1], true) }
-        val disc = Lookup(fields[2], VerificationDatabase.valueOf(fields[3]), VerificationDiscLayout(tracks, toc.last()))
+        val disc = Lookup(fields[2], VerificationDatabase.CTDB, VerificationDiscLayout(tracks, toc.last()))
         val offset = fields[5].toInt()
         require(offset in -100000..100000 && keyPattern.matches(fields[6]))
         require(sha("${disc.body}:${fields[6]}:$offset") == key)

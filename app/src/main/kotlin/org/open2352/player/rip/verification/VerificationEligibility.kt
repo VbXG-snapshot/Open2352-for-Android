@@ -9,7 +9,7 @@ enum class VerificationDatabase(
     val submissionAllowed: Boolean = false,
     val recoveryAllowed: Boolean = false
 ) {
-    ACCURATE_RIP, CTDB
+    CTDB
 }
 
 /** Inputs are physical track numbers. Only published, closed, digest-checked PCM is ready.
@@ -47,7 +47,7 @@ class VerificationEligibility(layout: VerificationDiscLayout?, selected: Set<Int
 
     fun submissionBlock(licensed: Boolean, confirmed: Boolean, original: Boolean,
                         protocolEvidenceComplete: Boolean): Block? = discBlock ?: when {
-        !licensed -> Block.LICENSE
+        !licensed || !VerificationDatabase.CTDB.submissionAllowed -> Block.LICENSE
         !confirmed -> Block.CONSENT
         !original -> Block.DERIVED
         !protocolEvidenceComplete -> Block.EVIDENCE

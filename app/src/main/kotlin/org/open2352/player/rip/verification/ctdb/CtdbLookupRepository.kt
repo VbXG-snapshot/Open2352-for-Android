@@ -23,8 +23,11 @@ internal class CtdbLookupRepository(
     private val executor: Executor = workers,
     // Distinct service permission for one capture to finish processing its own lookup.
     // No production permission yet. This is never a fallback cache lifetime.
-    private val handoffMillis: Long = 0
+    private val handoffMillis: Long = client.transport.mirror?.handoffMillis ?: 0
 ) {
+    val service get() = client.transport.service?.takeIf { client.transport.lookupAllowed }
+    val readOnly get() = client.transport.mirror != null
+
     private companion object {
         val workers = ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS, ArrayBlockingQueue(8)).apply {
             allowCoreThreadTimeOut(true)

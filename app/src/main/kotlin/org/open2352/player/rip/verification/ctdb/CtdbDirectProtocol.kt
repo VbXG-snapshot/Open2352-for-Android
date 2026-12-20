@@ -61,7 +61,7 @@ internal class CtdbDirectEntry(
     val trackCrcs: List<Long>? = trackCrcs?.let { Collections.unmodifiableList(ArrayList(it)) }
 }
 
-internal class CtdbDirectLookup(records: Collection<CtdbDirectEntry>) {
+internal class CtdbDirectLookup(records: Collection<CtdbDirectEntry>, val snapshot: CtdbSnapshot? = null) {
     val entries: List<CtdbDirectEntry> = Collections.unmodifiableList(ArrayList(records))
     val totalConfidence: Long = entries.fold(0L) { sum, record ->
         val confidence = record.entry.confidence

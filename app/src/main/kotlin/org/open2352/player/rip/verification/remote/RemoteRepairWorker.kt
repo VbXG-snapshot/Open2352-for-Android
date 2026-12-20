@@ -152,7 +152,8 @@ internal class RemoteRepairWorker private constructor(
             return leased(gate) { lease, _ ->
                 manifest.source(lease) // Recheck original evidence without opening a new upload stream.
                 val publish = publisher?.let {
-                    RepairPublication(it, manifest.layout.tracks.map { track -> track.number }.toSet(), true, requireNotNull(offer.format))
+                    RepairPublication(it, manifest.layout.tracks.map { track -> track.number }.toSet(), true,
+                        requireNotNull(offer.format), lease)
                 }
                 client.downloadResult(op, consent, manifest.expected, root, gate, publish).also {
                     // Partial publication is irreversible too. A new copy needs new confirmation.

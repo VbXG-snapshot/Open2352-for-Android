@@ -107,7 +107,7 @@ class CtdbRecoveryDownloadTest {
             listenerEntered.countDown()
             resumeListener.await(15, TimeUnit.SECONDS)
         }
-        val token = if (chained) CtdbDirectAccess(access.revision) { access.checkActive(); true } else access
+        val token = if (chained) access.recoveryTransfer { true } else access
         val forward = if (chained) access.onRevoke(token::revoke) else null
         val service = CtdbRecoveryDownload(offlineClient(recovery = true, now = {
             if (opened.isNotEmpty() && clockEntered.count > 0L) {
@@ -240,7 +240,7 @@ class CtdbRecoveryDownloadTest {
 
     @Test fun responseCannotSilentlyChangeTheBoundUrlAfterDispatch() {
         failure(Kind.PROTOCOL) { download { url ->
-            response(url).apply { onSend = { changeUrl(java.net.URI("https://db.cue.tools/parity/wrong.bin").toURL()) } }
+            response(url).apply { onSend = { changeUrl(java.net.URI("https://db.fixture.invalid/parity/wrong.bin").toURL()) } }
         } }
     }
 
@@ -261,7 +261,7 @@ class CtdbRecoveryDownloadTest {
         val service = CtdbRecoveryDownload(offlineClient(recovery = true) { error("preview must remain offline") })
         assertEquals(188160, service.preview(candidate, access)?.downloadBytes)
         assertEquals(candidate.binding(access.revision), service.preview(candidate, access))
-        assertNull(service.preview(candidate.copy(record = record(directEvidence.replace("/parity/", "http://db.cue.tools/parity/"))), access))
+        assertNull(service.preview(candidate.copy(record = record(directEvidence.replace("/parity/", "http://db.fixture.invalid/parity/"))), access))
         assertNull(service.preview(candidate.copy(allReferencesMismatched = false), access))
         assertNull(CtdbRecoveryDownload().preview(candidate, access))
         access.revoke()
@@ -286,8 +286,8 @@ class CtdbRecoveryDownloadTest {
     }
 
     @Test fun recoveryRequiresSeparateExactHostPathPolicyAtEveryHop() {
-        for (location in listOf("http://db.cue.tools/parity/1.bin", "//db.cue.tools/parity/1.bin", "https://evil.invalid/parity/1.bin",
-            "https://user@db.cue.tools/parity/x", "https://db.cue.tools:444/parity/x", "https://db.cue.tools./parity/x",
+        for (location in listOf("http://db.fixture.invalid/parity/1.bin", "//db.fixture.invalid/parity/1.bin", "https://evil.invalid/parity/1.bin",
+            "https://user@db.fixture.invalid/parity/x", "https://db.fixture.invalid:444/parity/x", "https://db.fixture.invalid./parity/x",
             "/parity/../lookup2.php", "/parity/%2e%2e/x", "/parity//a", "/parity/x?y", "/parity/a#b", "/submit.php")) {
             val c = candidate.copy(record = record(directEvidence.replace("/parity/1.bin", location)))
             assertThrows(CtdbDirectException::class.java) { download(c) { error("unsafe $location") } }
@@ -305,7 +305,7 @@ class CtdbRecoveryDownloadTest {
             assertEquals(1L, matrix.recordId)
             assertArrayEquals(raw, matrix.bytes)
             val get = sent.single()
-            assertEquals("https://db.cue.tools/parity/1.bin", get.url.toString())
+            assertEquals("https://db.fixture.invalid/parity/1.bin", get.url.toString())
             assertEquals("identity", get.getRequestProperty("Accept-Encoding"))
             assertEquals("bytes=0-188159", get.getRequestProperty("Range"))
             assertFalse(get.doOutput || get.instanceFollowRedirects)
@@ -336,7 +336,7 @@ class CtdbRecoveryDownloadTest {
     }
 
     @Test fun rejectsTruncationOverrunFalseRangeAndChangedConsent() {
-        val address = java.net.URI("https://db.cue.tools/parity/1.bin").toURL()
+        val address = java.net.URI("https://db.fixture.invalid/parity/1.bin").toURL()
         for (bad in listOf(response(address, 206), response(address, 200, range = "bytes 0-188159/188160"),
             response(address, 206, range = "bytes 1-188159/188160"), response(address, 206, range = "bytes 0-188159/188161"),
             response(address, 206, range = "bytes 0-188158/188160"), response(address, 206, raw.copyOf(5), "bytes 0-4/188160"),

@@ -45,7 +45,7 @@ class CtdbBatchComparisonTest {
         assertArrayEquals(LongArray(2) { silence[it].size.toLong() * count }, bytesRead)
     }
 
-    private fun capture(revision: Long? = null): String {
+    private fun capture(access: CtdbDirectAccess? = null): String {
         val raw = "1:16:0|2:16:300|170:16:${layout.leadOutLba}"
         return VerificationJobStore(temp.root).begin(layout.tracks).use { capture ->
             for (n in 1..2) {
@@ -53,7 +53,7 @@ class CtdbBatchComparisonTest {
                 capture.write(silence[n - 1])
                 capture.published("original-$n", "local")
             }
-            if (revision != null) CtdbDirectStateV1.bind(temp.root, capture, raw, revision, CtdbQueryStatus.PENDING)
+            if (access != null) CtdbDirectStateV2.bind(temp.root, capture, raw, access, CtdbQueryStatus.PENDING)
             capture.commit("v=1;generation=3;mode=SafeLocalConsistency;policy=AllowLocalConsistency;source=original;" +
                 "offset=unknown;ar=false;ctdb=true;failed=0;layout=$raw")
         }
@@ -68,10 +68,10 @@ class CtdbBatchComparisonTest {
         }
         val inline = Executor { it.run() }
         val owner = CtdbDirectConsent({ root }, true, true, CtdbLookupRepository(client, inline), inline, { true })
-        val choice = owner.commit(CtdbDirectChoice.confirmed(CtdbLocalChoices(true, false, true)))!!
+        owner.commit(fixtureChoice(CtdbLocalChoices(true, true)))!!
         val workflow = CtdbDirectWorkflow(owner, CtdbRecoveryDownload(client))
         val store = VerificationJobStore(root)
-        val id = capture(choice.revision)
+        val id = capture(owner.access()!!)
         store.acquire(id)!!.use { lease ->
             // Swap only the input capability after the real lease's integrity pass. The
             // counting streams serve byte-identical PCM, including excluded edges.

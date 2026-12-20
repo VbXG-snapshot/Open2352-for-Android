@@ -88,12 +88,24 @@ final class Request {
         require(fields.get("toc") instanceof List<?>);
         var toc = (List<Integer>)fields.get("toc");
         String db = string("database"), id = string("discId");
-        switch (db) {
-            case "ACCURATE_RIP" -> require(id.equals(accurateRip(toc)));
-            case "CTDB" -> require(id.equals(ctdb(toc)));
-            default -> throw new IllegalArgumentException();
-        }
+        require(db.equals("CTDB") && id.equals(ctdb(toc)));
         return new Server.Disc(number("version"),db,id,toc);
+    }
+
+    // v2 accepts only canonical, absolute audio INDEX 01 sectors and lead-out.
+    // Never decode a URI, take a client-supplied ID, or normalize an initial gap.
+    static String snapshotId(String toc) {
+        String[] sectors = toc.split(":",-1);
+        require(sectors.length >= 2 && sectors.length <= 100 && sectors[0].equals("0"));
+        var layout = new ArrayList<Integer>();
+        layout.add(0);
+        for (int i=1; i<sectors.length; i++) {
+            require(sectors[i].matches("[1-9][0-9]{0,5}"));
+            int lba = Integer.parseInt(sectors[i]);
+            require(lba > layout.getLast() && lba <= 450000);
+            layout.add(lba);
+        }
+        return ctdb(layout);
     }
 
     // CUETools TOCID: 100 uppercase hex slots relative to track one, including lead-out.
@@ -105,17 +117,5 @@ final class Request {
             byte[] id = java.security.MessageDigest.getInstance("SHA-1").digest(slots.toString().getBytes(java.nio.charset.StandardCharsets.US_ASCII));
             return Base64.getEncoder().encodeToString(id).replace('+','.').replace('/','_').replace('=','-');
         } catch (java.security.NoSuchAlgorithmException e) { throw new AssertionError(e); }
-    }
-
-    private static String accurateRip(List<Integer> toc) {
-        int n = toc.size()-1, sum = 0, weighted = 0, digits = 0;
-        for (int i=0; i<=n; i++) {
-            int lba = toc.get(i);
-            sum += lba;
-            weighted += (i+1)*Math.max(1,lba);
-            if (i<n) for (int t = lba/75+2; t>0; t/=10) digits += t%10;
-        }
-        int cddb = ((digits%255)<<24) | ((toc.getLast()/75 - toc.getFirst()/75)<<8) | n;
-        return String.format(Locale.ROOT,"%03d-%08x-%08x-%08x",n,sum,weighted,cddb);
     }
 }

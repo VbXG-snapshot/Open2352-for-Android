@@ -89,6 +89,18 @@ class AboutLicensesTest : MainActivityFixture() {
         assertEquals(View.GONE, activity.findViewById<View>(R.id.about_detail_legal).visibility)
     }
 
+    @Test fun privacyAndBundledNoticesDistinguishOfflineCtdbFromMetadata() {
+        launch(true); bind(); openSettings()
+        click(R.id.about_btn_privacy)
+        val privacy = text(R.id.about_detail_body)
+        for (key in listOf("元数据", "CTDB", "自建", "不上传", "不提交", "24 小时", "50 份"))
+            assertTrue(privacy, privacy.contains(key))
+        click(R.id.about_back); click(R.id.about_btn_third)
+        val legal = text(R.id.about_detail_legal)
+        assertTrue(legal.contains("CTDB") && legal.contains("CUETools"))
+        assertFalse(legal.contains("AccurateRip"))
+    }
+
     @Test fun thirdPartyPageShowsCorrectFontLicensesAndFullTerms() {
         launch(true)
         bind()

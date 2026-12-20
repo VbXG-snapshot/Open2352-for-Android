@@ -12,7 +12,7 @@ import org.open2352.player.rip.secure.*
 import org.open2352.player.rip.verification.CaptureManifest
 import org.open2352.player.rip.verification.VerificationEligibility
 import org.open2352.player.rip.verification.digestHex
-import org.open2352.player.rip.verification.accuraterip.AccurateRip
+import org.open2352.player.rip.verification.VerificationJobStore
 import org.open2352.player.rip.verification.checkActive
 import org.open2352.player.rip.verification.ctdb.Ctdb
 import org.open2352.player.rip.verification.ctdb.CtdbOffsetResolver
@@ -25,10 +25,6 @@ import org.open2352.player.rip.verification.repair.CtdbRecovery.Patch
 
 enum class RepairFormat(val extension: String) { WAV("wav"), FLAC("flac") }
 
-/** One pressing from AccurateRip.parseDbar for this layout, never mixed across pressings. */
-data class AccurateRipCheck(val offset: VerificationOffset.Known, val pressing: List<AccurateRip.DbarTrack>,
-                            val alternatives: List<List<AccurateRip.DbarTrack>> = emptyList())
-
 /** The caller holds the private, immutable repaired files for the duration of publish.
  * allowedTracks is the selection authorized by the original complete job, not file discovery. */
 data class RepairCopyRequest(
@@ -38,8 +34,7 @@ data class RepairCopyRequest(
     val candidate: Ctdb.Entry,
     val eligibleCandidate: Boolean,
     val confirmed: Boolean,
-    val format: RepairFormat,
-    val accurateRip: AccurateRipCheck? = null
+    val format: RepairFormat
 )
 
 /** Present only after re-reading and validating every closed track. Null trackCrcs
@@ -129,7 +124,7 @@ class RepairCopyPublisher internal constructor(private val allocateJob: (String)
     fun recoverAndPublish(lease: org.open2352.player.rip.verification.VerificationJobStore.Lease,
                           layout: VerificationDiscLayout, candidate: Ctdb.Entry, syndrome: ByteArray,
                           confirmed: Boolean, scratch: File, format: RepairFormat, gate: RipCommitGate,
-                          accurateRip: AccurateRipCheck? = null, offsetFrames: Int = 0,
+                          offsetFrames: Int = 0,
                           recordId: Long? = null, xmlStride: Int = 5880, npar: Int = 8,
                           locator: ByteArray? = null, trackCrcs: List<Long>? = candidate.evidence?.trackCrcs): RepairCopyResult {
         val cancel = VerificationCancellation(gate::isCancelled)
@@ -138,7 +133,7 @@ class RepairCopyPublisher internal constructor(private val allocateJob: (String)
         require(lease.selectedTracks.toSet() == layout.tracks.toSet() && lease.expiresAtMillis > System.currentTimeMillis())
         val capture = requireNotNull(CaptureManifest.parse(lease))
         require(capture.fields["failed"] == "0" && capture.fields["ctdb"] == "true")
-        require(accurateRip == null || capture.fields["ar"] == "true")
+        require(lease.canProcessIndependently()) { VerificationJobStore.LEGACY_BLOCK }
         require(capture.layout.tracks == layout.tracks && capture.layout.leadOutLba == layout.leadOutLba)
         val artifacts = lease.tracks.associateBy { it.track.number }
         val sources = artifacts.mapValues { it.value.pcm }
@@ -226,15 +221,17 @@ class RepairCopyPublisher internal constructor(private val allocateJob: (String)
                 track.number to file
             }
             check(next == patches.size && lease.expiresAtMillis > System.currentTimeMillis())
-            return publish(RepairCopyRequest(layout, repaired, selected, candidate, true, confirmed, format, accurateRip),
-                gate, RecoveryEvidence(report, matrix, originals, lease.expiresAtMillis), journal)
+            require(lease.canProcessIndependently()) { VerificationJobStore.LEGACY_BLOCK }
+            return publish(RepairCopyRequest(layout, repaired, selected, candidate, true, confirmed, format),
+                gate, RecoveryEvidence(report, matrix, originals, lease.expiresAtMillis), journal, lease)
         }
     }
 
-    fun publish(request: RepairCopyRequest, gate: RipCommitGate): RepairCopyResult = publish(request, gate, null, null)
+    internal fun publish(request: RepairCopyRequest, gate: RipCommitGate, lease: VerificationJobStore.Lease): RepairCopyResult =
+        publish(request, gate, null, null, lease)
 
     private fun publish(request: RepairCopyRequest, gate: RipCommitGate, evidence: RecoveryEvidence?,
-                        journal: RepairPublicationJournal?): RepairCopyResult {
+                        journal: RepairPublicationJournal?, lease: VerificationJobStore.Lease): RepairCopyResult {
         val outputs = linkedMapOf<Int, RipTrackOutput>()
         val cancellation = VerificationCancellation(gate::isCancelled)
         var job: RipOutputJob? = null
@@ -248,9 +245,15 @@ class RepairCopyPublisher internal constructor(private val allocateJob: (String)
             verified = evidence?.report
             cancellation.checkActive()
             require(evidence == null || evidence.expiresAtMillis > System.currentTimeMillis())
+            fun checkLease() = require(lease.canProcessIndependently()) { VerificationJobStore.LEGACY_BLOCK }
+            checkLease()
+            val capture = requireNotNull(CaptureManifest.parse(lease))
+            require(capture.fields["ctdb"] == "true" && capture.fields["failed"] == "0")
+            require(capture.layout.tracks == request.layout.tracks && capture.layout.leadOutLba == request.layout.leadOutLba)
+            require(lease.selectedTracks.toSet() == request.layout.tracks.toSet() && lease.tracks.size == request.layout.tracks.size)
             fun destination(): RipOutputJob = job ?: (allocateJob("Repaired ${request.candidate.tocId}")
                 ?: throw IOException("Cannot allocate repair copy")).also { job = it }
-            journal?.restore(outputs, cancellation, gate, ::destination)
+            journal?.restore(outputs, cancellation, gate, ::checkLease, ::destination)
             for (track in request.layout.tracks) {
                 val number = track.number
                 if (number in outputs) continue
@@ -264,11 +267,16 @@ class RepairCopyPublisher internal constructor(private val allocateJob: (String)
                 try {
                     encode(files.getValue(number), part, track, hashes.getValue(number), request.format, cancellation)
                     val prepare = journal?.prepare(number, part, cancellation)
+                    // Recheck inside the same commit gate after allocation, encoding and any MediaStore copy.
+                    fun beforeCommit(output: RipTrackOutput) {
+                        checkLease()
+                        prepare?.invoke(output)
+                    }
                     val output = if (legacy != null) {
                         gate.commit {
                             checkDestination(legacy, target)
                             val result = RipTrackOutput(null, target, album.displayLocation)
-                            prepare?.invoke(result)
+                            beforeCommit(result)
                             try {
                                 checkDestination(legacy, target)
                                 linkClosedPart(part, target)
@@ -280,7 +288,7 @@ class RepairCopyPublisher internal constructor(private val allocateJob: (String)
                             }
                             result
                         }
-                    } else album.publish(part, gate, prepare)
+                    } else album.publish(part, gate, ::beforeCommit)
                     outputs[number] = output ?: throw RipCancelledException()
                     journal?.committed(number)
                 } finally {
@@ -376,18 +384,6 @@ class RepairCopyPublisher internal constructor(private val allocateJob: (String)
             require(hashes.all { (number, hash) -> hash.contentEquals(checked.getValue(number)) }) { "Repair PCM changed" }
         } else request.candidate.evidence?.trackCrcs?.let { tracks ->
             require(Ctdb.trackCrcs(layout, pcm, offset, cancellation) == tracks) { "CTDB track CRC mismatch" }
-        }
-        request.accurateRip?.let { check ->
-            val possible = (listOf(check.pressing) + check.alternatives).toMutableList()
-            require(possible.size <= 1024 && possible.all { it.size == layout.tracks.size })
-            for (index in layout.tracks.indices) {
-                val actual = requireNotNull(AccurateRip.checksum(layout, index + 1, pcm, check.offset, cancellation))
-                possible.removeAll { pressing ->
-                    val expected = pressing[index]
-                    expected.confidence <= 0 || (actual.v1 != expected.checksum && actual.v2 != expected.checksum)
-                }
-                require(possible.isNotEmpty()) { "AccurateRip mismatch on track ${index + 1}" }
-            }
         }
         return hashes
     }

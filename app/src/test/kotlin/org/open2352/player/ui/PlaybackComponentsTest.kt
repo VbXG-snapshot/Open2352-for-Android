@@ -136,6 +136,42 @@ class PlaybackComponentsTest : MainActivityFixture() {
         assertEquals("Updated artist", by.text.toString())
     }
 
+    @Test @Config(sdk = [21, 22]) fun pickAllNodesAndTrackRowsPaintTheCurrentFillOnLollipop() {
+        toc = twoTrackDisc()
+        launch(true); bind()
+        actions().ripPressed(null)
+        val screen = screen()
+        fun apply(accent: Int) {
+            // Lollipop's legacy renderer cannot extract pixels from a scaled album bitmap.
+            org.robolectric.util.ReflectionHelpers.setField(screen.appearance, "colors",
+                org.open2352.player.ui.appearance.AccentColors(accent, -1))
+            screen.syncAccentColors()
+        }
+        fun fill(view: View): Int {
+            val shape = view.background as android.graphics.drawable.GradientDrawable
+            val paint = org.robolectric.util.ReflectionHelpers.getField<android.graphics.Paint>(shape, "mFillPaint")
+            if (android.os.Build.VERSION.SDK_INT == 22) {
+                val filter = org.robolectric.util.ReflectionHelpers.getField<android.graphics.PorterDuffColorFilter?>(shape, "mTintFilter")
+                if (filter != null) return org.robolectric.util.ReflectionHelpers.getField(filter, "mColor")
+            }
+            return paint.color
+        }
+        val all = activity.findViewById<View>(R.id.pick_all_box)
+        val first = 0xff008744.toInt()
+        apply(first)
+        val row = list().adapter.getView(1, null, list())
+        val checked = row.findViewById<View>(R.id.track_box)
+        assertEquals(listOf(first, first), listOf(fill(all), fill(checked)))
+        actions().pickPressed(0)
+        val second = 0xffef7c64.toInt()
+        apply(second)
+        list().adapter.getView(1, row, list())
+        assertEquals(View.VISIBLE, activity.findViewById<View>(R.id.pick_all_dash).visibility)
+        assertEquals(listOf(second, second), listOf(fill(all), fill(checked)))
+        list().adapter.getView(0, row, list())
+        assertEquals(0, fill(checked))
+    }
+
     // Binary checked alone cannot describe partial selection on API 21.
     @Test @Config(sdk = [21, 28]) fun pickAllNodesDescribeThreeStatesNextActionAndExit() {
         toc = twoTrackDisc()

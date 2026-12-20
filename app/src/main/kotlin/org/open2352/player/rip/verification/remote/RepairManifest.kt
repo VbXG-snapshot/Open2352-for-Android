@@ -50,6 +50,7 @@ internal class RepairManifest private constructor(
         }
 
         private fun ordered(lease: VerificationJobStore.Lease, layout: VerificationDiscLayout): List<PcmArtifact> {
+            require(lease.canProcessIndependently()) { VerificationJobStore.LEGACY_BLOCK }
             require(lease.selectedTracks.toSet() == layout.tracks.toSet())
             val tracks = lease.tracks.sortedBy { it.track.number }
             require(tracks.map { it.track } == layout.tracks)

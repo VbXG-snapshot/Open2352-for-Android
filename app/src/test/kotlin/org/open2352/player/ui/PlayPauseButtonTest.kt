@@ -3,6 +3,8 @@ package org.open2352.player.ui
 import android.animation.Animator
 import android.animation.AnimatorListenerAdapter
 import android.animation.ValueAnimator
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.os.Looper
 import android.view.LayoutInflater
 import android.view.View
@@ -23,6 +25,43 @@ import kotlin.math.abs
 class PlayPauseButtonTest {
     @Before fun theme() { RuntimeEnvironment.getApplication().setTheme(R.style.Theme_Open2352) }
     private fun field(obj: Any, name: String): Any? = obj.javaClass.getDeclaredField(name).apply { isAccessible = true }.get(obj)
+
+    private fun assertFace(button: PlayPauseButton, background: Int, foreground: Int) {
+        val w = if (button.isRipMode()) 240 else 110
+        button.layout(0, 0, w, 110)
+        val image = Bitmap.createBitmap(w, 110, Bitmap.Config.ARGB_8888)
+        button.draw(Canvas(image))
+        assertEquals("Button fill", background, image.getPixel(w / 2, 10))
+        val pixels = IntArray(w * 110)
+        image.getPixels(pixels, 0, w, 0, 0, w, 110)
+        image.recycle()
+        assertTrue("Missing icon or label ink ${foreground.toUInt().toString(16)}", foreground in pixels)
+    }
+
+    @Test fun playAndPausePaintTheSuppliedInkOverTheSuppliedFill() {
+        val button = PlayPauseButton(RuntimeEnvironment.getApplication())
+        val fill = 0xff196744.toInt()
+        val ink = 0xfff5f7fa.toInt()
+        button.setPlayColors(fill, ink)
+        assertFace(button, fill, ink)
+        button.setPlayingImmediately(true)
+        assertFace(button, fill, ink)
+    }
+
+    @Test fun ripLabelAndFillFollowColorsExceptDuringHold() {
+        val app = RuntimeEnvironment.getApplication()
+        Fonts.init(app)
+        val button = PlayPauseButton(app)
+        val fill = 0xff92ef81.toInt()
+        val ink = 0xff0b0f14.toInt()
+        button.setRipModeImmediately(true)
+        button.setPlayColors(fill, ink)
+        assertFace(button, fill, ink)
+        button.setHold(true)
+        assertFace(button, app.getColor(R.color.c_hold_bg), app.getColor(R.color.c_hold_fg))
+        button.setRipModeImmediately(false)
+        assertFace(button, fill, ink)
+    }
 
     @Test fun xmlConstructorRestoresImmediatelyAndCancelsOldAnimator() {
         val root = LayoutInflater.from(RuntimeEnvironment.getApplication()).inflate(R.layout.activity_main, null)

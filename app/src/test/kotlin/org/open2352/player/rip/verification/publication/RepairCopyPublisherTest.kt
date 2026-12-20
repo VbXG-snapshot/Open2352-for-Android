@@ -13,7 +13,7 @@ import org.junit.Test
 import org.junit.runner.RunWith
 import org.open2352.player.rip.*
 import org.open2352.player.rip.secure.*
-import org.open2352.player.rip.verification.accuraterip.AccurateRip
+import org.open2352.player.rip.verification.bindHistoricalCheckpoint
 import org.open2352.player.rip.verification.ctdb.Ctdb
 import org.open2352.player.rip.verification.ctdb.CtdbOracle
 import org.open2352.player.rip.verification.VerificationJobStore
@@ -38,6 +38,8 @@ class RepairCopyPublisherTest {
     private val request by lazy { RepairCopyRequest(layout, files, setOf(1, 2), candidate,
         eligibleCandidate = true, confirmed = true, format = RepairFormat.WAV) }
     private val gate = RipCommitGate()
+    private val sourceLease = lazy { damagedLease() }
+    @org.junit.After fun releaseLease() { if (sourceLease.isInitialized()) sourceLease.value.close() }
     private val directory by lazy { temp.newFolder() }
     private fun legacy() = RipOutputJob("Repaired", directory, directory, null)
 
@@ -257,18 +259,43 @@ class RepairCopyPublisherTest {
         assertTrue(scratch.list()!!.isEmpty())
     }
 
-    @Test fun recoveryCannotEnableAccurateRipForAnOptedOutCapture() {
-        val offset = VerificationOffset.Known(0)
-        val sources = files.mapValues { (_, file) -> CompletedPcmAccess { file.inputStream() } }
-        val pressing = (1..2).map { AccurateRip.DbarTrack(1,
-            AccurateRip.checksum(layout, it, sources, offset) { false }!!.v2, 0) }
-        damagedLease(metadata.replace("offset=unknown", "offset=0")).use { lease ->
-            assertThrows(IllegalArgumentException::class.java) {
-                RepairCopyPublisher { legacy() }.recoverAndPublish(lease, layout, candidate, syndrome, true,
-                    scratch, RepairFormat.WAV, gate, AccurateRipCheck(offset, pressing))
+    @Config(sdk = [21, 22, 23, 24, 25, 29, 37])
+    @Test fun legacyBindingCannotBeBypassedUsingAnEarlierLeaseOrByLosingTheEvidence() {
+        val before = files.mapValues { it.value.readBytes() }
+        damagedLease().use { lease ->
+            val checkpoint = File(root, "verification-jobs/${lease.jobId}/checkpoint")
+            val original = checkpoint.readBytes()
+            checkpoint.bindHistoricalCheckpoint()
+            val bound = checkpoint.readBytes()
+            fun reject(current: VerificationJobStore.Lease) {
+                val failure = assertThrows(IllegalArgumentException::class.java) {
+                    RepairCopyPublisher { legacy() }.recoverAndPublish(current, layout, candidate, syndrome, true,
+                        scratch, RepairFormat.WAV, gate)
+                }
+                assertTrue(failure.message, failure.message.orEmpty().contains("旧任务"))
+            }
+            reject(lease)
+            VerificationJobStore(root).acquire(lease.jobId)!!.use { current ->
+                reject(current)
+                assertArrayEquals(bound, checkpoint.readBytes())
+                checkpoint.writeBytes(original)
+                reject(current)
             }
         }
-        assertTrue(directory.list()!!.isEmpty())
+        files.forEach { (n, file) -> assertArrayEquals(before[n], file.readBytes()) }
+        assertTrue(directory.list()!!.isEmpty() && scratch.list()!!.isEmpty())
+    }
+
+    @Config(sdk = [21, 22, 23, 24, 25, 29, 37])
+    @Test fun legacyBindingAppearingAtAllocationVetoesTheFinalPublication() {
+        damagedLease().use { lease ->
+            val veto = File(root, "verification-jobs/${lease.jobId}/ar-required")
+            val publisher = RepairCopyPublisher { veto.writeBytes(ByteArray(32)); legacy() }
+            val result = publisher.recoverAndPublish(lease, layout, candidate, syndrome, true, scratch, RepairFormat.WAV, gate)
+            assertTrue(result.failure?.message.orEmpty().contains("旧任务"))
+            assertTrue(result.outputs.isEmpty())
+            assertTrue(directory.list()!!.isEmpty())
+        }
     }
 
     @Test fun recoveryPublishesFlacOfCorrectedPcmWithoutChangingOriginals() {
@@ -314,25 +341,19 @@ class RepairCopyPublisherTest {
             request.copy(allowedTracks = setOf(1)), request.copy(repaired = files - 2),
             request.copy(repaired = files + (3 to files.getValue(1))),
             request.copy(candidate = Ctdb.Entry("other", candidate.crc32, 1)),
-            request.copy(candidate = Ctdb.Entry(candidate.tocId, candidate.crc32 xor 1, 1)),
-            request.copy(accurateRip = AccurateRipCheck(VerificationOffset.Known(0),
-                List(2) { AccurateRip.DbarTrack(1, 123, 0) })))) {
-            assertNotNull(publisher.publish(invalid, gate).failure)
+            request.copy(candidate = Ctdb.Entry(candidate.tocId, candidate.crc32 xor 1, 2)))) {
+            assertNotNull(publisher.publish(invalid, gate, sourceLease.value).failure)
         }
         files.getValue(2).appendBytes(byteArrayOf(0))
-        assertNotNull(publisher.publish(request, gate).failure)
+        assertNotNull(publisher.publish(request, gate, sourceLease.value).failure)
         gate.cancel()
-        assertTrue(publisher.publish(request, gate).cancelled)
+        assertTrue(publisher.publish(request, gate, sourceLease.value).cancelled)
         assertFalse(allocated)
     }
 
-    @Test fun legacyWavAndAccurateRipPreserveInputs() {
-        val offset = VerificationOffset.Known(0)
-        val sources = files.mapValues { (_, file) -> CompletedPcmAccess { file.inputStream() } }
-        val pressing = (1..2).map { AccurateRip.DbarTrack(1,
-            AccurateRip.checksum(layout, it, sources, offset) { false }!!.v2, 0) }
-        val result = RepairCopyPublisher { legacy() }.publish(request.copy(
-            accurateRip = AccurateRipCheck(offset, pressing)), gate)
+    @Config(sdk = [21, 22, 23, 24, 25, 29, 37])
+    @Test fun legacyWavAndCtdbPreserveInputs() {
+        val result = RepairCopyPublisher { legacy() }.publish(request, gate, sourceLease.value)
         assertNull(result.failure)
         assertEquals(files.keys, result.outputs.keys)
         result.outputs.forEach { (n, output) ->
@@ -343,15 +364,16 @@ class RepairCopyPublisherTest {
         assertEquals(2, directory.list()!!.size)
     }
 
+    @Config(sdk = [21, 22, 23, 24, 25, 29, 37])
     @Test fun legacyCollisionAndChangedInputNeverReplaceOriginal() {
         val original = File(directory, "01-repaired.wav").apply { writeText("original") }
-        assertNotNull(RepairCopyPublisher { legacy() }.publish(request, gate).failure)
+        assertNotNull(RepairCopyPublisher { legacy() }.publish(request, gate, sourceLease.value).failure)
         assertEquals("original", original.readText())
         assertEquals(1, directory.list()!!.size)
         original.delete()
         val changed = RepairCopyPublisher {
             files.getValue(1).writeBytes(ByteArray(20 * 2352)); legacy()
-        }.publish(request, gate)
+        }.publish(request, gate, sourceLease.value)
         assertNotNull(changed.failure)
         assertTrue(directory.list()!!.isEmpty())
     }
@@ -381,7 +403,7 @@ class RepairCopyPublisherTest {
                 override fun delete(uri: Uri) { deleted.add(uri) }
             }
             val result = RepairCopyPublisher { RipOutputJob("Repaired", staging, null, store) }
-                .publish(request.copy(format = RepairFormat.FLAC), localGate)
+                .publish(request.copy(format = RepairFormat.FLAC), localGate, sourceLease.value)
             assertEquals(cancel, result.cancelled)
             assertEquals(!cancel, result.failure != null)
             assertEquals(setOf(1), result.outputs.keys)

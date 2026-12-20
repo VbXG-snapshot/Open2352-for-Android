@@ -86,7 +86,7 @@ configurations {
         systemProperty 'robolectric.graphicsMode', 'NATIVE'
         filter {
             includeTestsMatching '*FontsTest.legacy*'
-            includeTestsMatching '*SettingsThemeColorsTest.buttonsAndPlatformDialogsUseNeutralThemeColors*'
+            includeTestsMatching '*SettingsThemeColorsTest*'
             includeTestsMatching '*FontsTest.wordmarkUsesBundledFontsFromApi24*'
             includeTestsMatching '*PlaybackComponentsTest.pickAllNodes*'
             includeTestsMatching '*TrackAdapterTest.recycledRows*'
@@ -94,6 +94,7 @@ configurations {
             includeTestsMatching '*RipOutputAccessTest.api21*'
             includeTestsMatching '*MainActivitySettingsTest.outsideLegacy*'
             includeTestsMatching '*MainActivitySettingsTest.stage3*'
+            includeTestsMatching '*MainActivitySettingsTest.upgradeNeverRestores*'
             includeTestsMatching '*VerificationJobsTest*'
             includeTestsMatching '*CtdbDirectTlsTest*'
             includeTestsMatching '*CtdbDirectConsentTest*'

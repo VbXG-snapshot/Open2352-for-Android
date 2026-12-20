@@ -499,7 +499,10 @@ class PlaybackActions(
         android.app.AlertDialog.Builder(context)
             .setMessage(context.getString(R.string.rip_audio_errors_fmt, observed, corrected))
             .setPositiveButton(android.R.string.ok, null)
-            .show().also { org.open2352.player.ui.Fonts.bindDialog(it) }
+            .show().also {
+                org.open2352.player.ui.Fonts.bindDialog(it)
+                screen.dialogShown(it)
+            }
     }
     override fun toast(message: String?) = screen.toast(message)
 }

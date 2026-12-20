@@ -398,6 +398,53 @@ class UiLeavesTest {
         }
     }
 
+    private fun themeDefaults(activity: Activity, light: Boolean) = AccentColors(
+        ThemeUtils.themeColor(activity, android.R.attr.colorAccent),
+        if (light) 0xfff8f7f4.toInt() else 0xff1c0d06.toInt()
+    )
+
+    private fun assertReadable(activity: Activity, colors: AccentColors) {
+        fun ratio(other: Int): Double {
+            val a = Color.luminance(colors.accent)
+            val b = Color.luminance(other)
+            return (maxOf(a, b) + 0.05) / (minOf(a, b) + 0.05)
+        }
+        val alert = android.app.AlertDialog.Builder(activity).create()
+        val textBackgrounds = listOf(ThemeUtils.themeColor(activity, R.attr.cBg),
+            ThemeUtils.themeColor(activity, R.attr.cSurface2),
+            ThemeUtils.themeColor(alert.context, android.R.attr.colorBackground))
+        for (bg in textBackgrounds) {
+            assertTrue("$colors on ${Integer.toHexString(bg)}: ${ratio(bg)}", ratio(bg) >= 4.5)
+        }
+        assertTrue(ratio(ThemeUtils.themeColor(activity, R.attr.cBorder)) >= 3.0)
+        assertTrue("$colors label contrast ${ratio(colors.ink)}", ratio(colors.ink) >= 4.5)
+        assertEquals(maxOf(ratio(0xff1c0d06.toInt()), ratio(0xfff8f7f4.toInt())), ratio(colors.ink), 0.0)
+    }
+
+    @Test @Config(sdk = [28, 37])
+    fun screenAppearanceUsesActualCardTrackAndAlertBackgroundsForBothThemes() {
+        for (light in listOf(false, true)) {
+            val activity = screen()
+            activity.setTheme(if (light) R.style.Theme_Open2352_Light else R.style.Theme_Open2352)
+            val appearance = appearance(activity, light)
+            val defaults = themeDefaults(activity, light)
+            assertEquals(if (light) 0xff0f4c81.toInt() else 0xff94bbdd.toInt(), defaults.accent)
+            assertEquals(defaults, appearance.colors)
+            assertReadable(activity, defaults)
+            val cover = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
+            for (color in listOf(Color.BLUE, Color.RED, Color.GREEN, Color.YELLOW)) {
+                cover.eraseColor(color)
+                val colors = appearance.showCover(cover)
+                assertNotEquals(defaults, colors)
+                assertReadable(activity, colors)
+                assertSame(colors, appearance.colors)
+                if (color == (if (light) Color.BLUE else Color.GREEN)) {
+                    assertEquals(checkNotNull(CoverColor.pick(cover)).play, colors.accent)
+                }
+            }
+        }
+    }
+
     @Test fun screenAppearanceEveryPlaceholderRestoresDefaultPaletteWithoutAnotherDrawableLoad() {
         val red = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply {
             eraseColor(Color.RED)
@@ -408,8 +455,7 @@ class UiLeavesTest {
                 activity.setTheme(if (light) R.style.Theme_Open2352_Light else R.style.Theme_Open2352)
                 val cover = activity.findViewById<ImageView>(R.id.cover)
                 val play = activity.findViewById<PlayPauseButton>(R.id.btn_play)
-                val defaults = AccentColors(activity.resources.getColor(R.color.c_play_default),
-                    activity.resources.getColor(R.color.c_play_ink_default))
+                val defaults = themeDefaults(activity, light)
                 val appearance = appearance(activity, light, placeholderContext(activity) {
                     // An Error intentionally escapes the old RuntimeException fallback.
                     // The ImageView retains its real context for the one display load.
@@ -438,13 +484,14 @@ class UiLeavesTest {
         val cover = activity.findViewById<ImageView>(R.id.cover)
         val red = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888).apply { eraseColor(Color.RED) }
         appearance.placeholders.restore("veil")
-        val picked = checkNotNull(CoverColor.pick(red))
-        assertEquals(AccentColors(picked.play, picked.ink), appearance.showCover(red))
+        val colors = appearance.showCover(red)
+        assertTrue(Color.red(colors.accent) > Color.green(colors.accent))
+        assertReadable(activity, colors)
         assertSame(red, (cover.drawable as BitmapDrawable).bitmap)
         assertFalse(red.isRecycled)
+        assertEquals(Color.RED, red.getPixel(0, 0))
         assertEquals("veil", appearance.placeholders.current)
-        assertEquals(AccentColors(activity.resources.getColor(R.color.c_play_default),
-            activity.resources.getColor(R.color.c_play_ink_default)), appearance.showCover(null))
+        assertEquals(themeDefaults(activity, false), appearance.showCover(null))
         val cleared = cover.drawable
         assertTrue(cleared == null || (cleared is BitmapDrawable && cleared.bitmap == null))
         assertEquals("veil", appearance.placeholders.current)
@@ -456,17 +503,17 @@ class UiLeavesTest {
 
     @Test fun screenAppearanceResetsChromaticPaletteForGrayCover() {
         val activity = screen()
-        val appearance = ScreenAppearance(activity, false,
-            activity.findViewById(R.id.app_title), activity.findViewById(R.id.now_title),
-            activity.findViewById(R.id.now_by), activity.findViewById(R.id.sleeve),
-            activity.findViewById(R.id.cover), activity.findViewById(R.id.btn_play))
+        val appearance = appearance(activity, false)
+        val play = activity.findViewById<PlayPauseButton>(R.id.btn_play)
         val bitmap = Bitmap.createBitmap(8, 8, Bitmap.Config.ARGB_8888)
-        bitmap.eraseColor(0xffff0000.toInt())
-        appearance.applyCoverColor(bitmap)
+        bitmap.eraseColor(Color.GREEN)
+        val green = appearance.applyCoverColor(bitmap)
+        assertEquals(0xff5ae25a.toInt(), green.accent)
+        assertEquals(green, AccentColors(play.getPlayColor(), play.getInkColor()))
         bitmap.eraseColor(0xff777777.toInt())
         val colors = appearance.applyCoverColor(bitmap)
-        assertEquals(activity.resources.getColor(R.color.c_play_default), colors.accent)
-        assertEquals(activity.resources.getColor(R.color.c_play_ink_default), colors.ink)
+        assertEquals(themeDefaults(activity, false), colors)
+        assertEquals(colors, AccentColors(play.getPlayColor(), play.getInkColor()))
         appearance.paintWordmark("")
         assertEquals("Open2352", activity.findViewById<TextView>(R.id.app_title).text.toString())
         assertEquals(26f, activity.findViewById<TextView>(R.id.app_title).textSize /

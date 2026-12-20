@@ -46,7 +46,8 @@ class VerificationJobStore(
         // Only the envelope changes: v2 requires a SHA-256 commitment after the last track.
         private const val BOUND_VERSION = 2
         private const val BINDING_BYTES = 32
-        private val bindingLock = Any()
+        private const val INDEPENDENT_REQUIRED = "independent-verification-required"
+        internal const val LEGACY_BLOCK = "旧任务绑定了当前版本无法复验的独立证据，不能继续修复。原文件未改动，请重新抓轨。"
         private const val RETENTION_MS = 24 * 60 * 60 * 1000L
         private val neverCancelled = VerificationCancellation { false }
     }
@@ -185,7 +186,7 @@ class VerificationJobStore(
 
     internal data class Job(val jobId: String, val expiresAtMillis: Long, val metadata: String,
                             val selected: List<VerificationTrack>, val ready: List<StoredTrack>,
-                            val accurateRip: ByteArray? = null)
+                            val legacyBound: Boolean = false)
 
     /** Close all streams before releasing this lease. */
     inner class Lease internal constructor(private val dir: File, private val job: Job) : Closeable {
@@ -203,33 +204,17 @@ class VerificationJobStore(
             })
         }
 
-        /** One-way envelope upgrade. Reread under a process-wide writer lock: leases opened
-         * before another owner bound the capture must see it, never rewrite their old snapshot.
-         * The lease pins the directory; do not hold the drive's pins monitor over fsync. */
-        @Synchronized internal fun accurateRipBinding(first: ByteArray? = null): ByteArray? = synchronized(bindingLock) {
+        // Never downgrade a pinned lease, even if its checkpoint is replaced.
+        private var blocked = job.legacyBound
+
+        @Synchronized internal fun canProcessIndependently(): Boolean {
             check(!closed)
-            val checkpoint = File(dir, CHECKPOINT)
-            require(checkpoint.canonicalFile == checkpoint)
-            val current = decode(checkpoint)
-            require(current.copy(accurateRip = null) == job.copy(accurateRip = null))
-            val bound = current.accurateRip
-            if (job.accurateRip != null) require(job.accurateRip.contentEquals(bound))
-            if (first == null || bound != null) {
-                require(first == null || first.contentEquals(bound))
-                return@synchronized bound
-            }
-            require(first.size == BINDING_BYTES)
-            val manifest = encode(current.copy(accurateRip = first))
-            synchronized(pins) { checkQuota(manifest.size.toLong() + 2 * BINDING_BYTES) }
-            requireSpace(manifest.size.toLong() + 2 * BINDING_BYTES)
-            val part = File(dir, "ar-checkpoint.part")
-            if (!part.createNewFile()) throw IOException("Unfinished verification checkpoint update")
-            try {
-                part.outputStream().use { it.write(manifest); it.fd.sync() }
-                if (expiresAtMillis <= System.currentTimeMillis()) throw IOException("Expired verification job")
-                replaceCheckpoint(part, checkpoint)
-            } finally { part.delete() }
-            first
+            if (blocked || expiresAtMillis <= System.currentTimeMillis()) return false
+            blocked = try {
+                readCheckpoint(dir) != job
+            } catch (_: IllegalArgumentException) { true }
+              catch (_: IOException) { true }
+            return !blocked
         }
 
         @Synchronized override fun close() = synchronized(pins) {
@@ -237,31 +222,6 @@ class VerificationJobStore(
                 closed = true
                 release(dir)
             }
-        }
-    }
-
-    // The sibling must replace the existing file atomically. Never unlink the old checkpoint
-    // first or fall back to a copy. Sync the directory entry as well on Android (API 21+).
-    private fun replaceCheckpoint(part: File, checkpoint: File) {
-        if (System.getProperty("java.vm.name") != "Dalvik") {
-            HostFiles.replace(part, checkpoint)
-            return
-        }
-        try {
-            val directory = android.system.Os.open(checkpoint.parent!!, android.system.OsConstants.O_RDONLY, 0)
-            try {
-                android.system.Os.rename(part.path, checkpoint.path)
-                android.system.Os.fsync(directory)
-            } finally { android.system.Os.close(directory) }
-        } catch (e: android.system.ErrnoException) { throw IOException("Cannot persist verification binding", e) }
-    }
-
-    // Host JVM and Robolectric: File.renameTo cannot replace an existing file on Windows.
-    private object HostFiles {
-        @android.annotation.SuppressLint("NewApi")
-        fun replace(part: File, checkpoint: File) {
-            java.nio.file.Files.move(part.toPath(), checkpoint.toPath(),
-                java.nio.file.StandardCopyOption.ATOMIC_MOVE, java.nio.file.StandardCopyOption.REPLACE_EXISTING)
         }
     }
 
@@ -349,14 +309,42 @@ class VerificationJobStore(
         return results
     }
 
+    /** A historical v1 preference by itself is not evidence. Once any binding is seen,
+     * leave a separate, presence-only veto until the whole private job is reclaimed.
+     * A torn marker is still a veto. Never rewrite or remove the original checkpoint. */
+    private fun readCheckpoint(dir: File, validateAt: Long? = null): Job? {
+        val checkpoint = File(dir, CHECKPOINT)
+        if (dir.canonicalFile != dir || checkpoint.canonicalFile != checkpoint)
+            throw IOException("Invalid verification checkpoint path")
+        val job = decode(checkpoint)
+        // Only an owned checkpoint can establish expiry, even when no space remains for a veto.
+        // A pinned lease instead rechecks all binding evidence against its original snapshot.
+        if (validateAt != null) {
+            if (job.jobId != dir.name) throw IOException("Verification checkpoint belongs to another job")
+            if (job.expiresAtMillis <= validateAt) return null
+        }
+        val files = dir.list() ?: throw IOException("Cannot inspect verification binding")
+        if (INDEPENDENT_REQUIRED !in files) {
+            if (!job.legacyBound && files.none { it.startsWith("ar-") }) return job
+            val veto = File(dir, INDEPENDENT_REQUIRED)
+            if (veto.createNewFile()) {
+                // The entry itself is the entire record. Sync its parent on Android.
+                if (System.getProperty("java.vm.name") == "Dalvik") try {
+                    val fd = android.system.Os.open(dir.path, android.system.OsConstants.O_RDONLY, 0)
+                    try { android.system.Os.fsync(fd) } finally { android.system.Os.close(fd) }
+                } catch (e: android.system.ErrnoException) { throw IOException("Cannot persist verification veto", e) }
+            }
+        }
+        return job.copy(legacyBound = true)
+    }
+
     private fun validated(dir: File, now: Long, cancellation: VerificationCancellation,
                           verifyPcm: Boolean = true): Job? {
         cancellation.checkActive()
         return try {
             if (!dir.containsEntry(CHECKPOINT)) return null
-            val job = decode(File(dir, CHECKPOINT))
-            job.takeIf { it.jobId == dir.name && it.expiresAtMillis > now &&
-                (!verifyPcm || it.ready.all { track -> track.valid(dir, cancellation) }) }
+            val job = readCheckpoint(dir, now) ?: return null
+            job.takeIf { !verifyPcm || it.ready.all { track -> track.valid(dir, cancellation) } }
         } catch (_: IllegalArgumentException) { null }
     }
 
@@ -378,7 +366,8 @@ class VerificationJobStore(
                 out.writeInt(field.size)
                 out.write(field)
             }
-            out.writeInt(if (job.accurateRip == null) VERSION else BOUND_VERSION)
+            require(!job.legacyBound)
+            out.writeInt(VERSION)
             text(job.jobId)
             out.writeLong(job.expiresAtMillis)
             text(job.metadata)
@@ -395,11 +384,6 @@ class VerificationJobStore(
                 text(item.sha256)
                 text(item.output)
                 text(item.quality)
-            }
-            job.accurateRip?.let { digest ->
-                require(digest.size == BINDING_BYTES)
-                if (bytes.size() + BINDING_BYTES + 32 > MAX_MANIFEST) throw IOException("Verification checkpoint too large")
-                out.write(digest)
             }
             out.write(MessageDigest.getInstance("SHA-256").digest(bytes.toByteArray()))
         }
@@ -444,8 +428,10 @@ class VerificationJobStore(
             val track = requireNotNull(selected.singleOrNull { it.number == number })
             StoredTrack(track, input.readLong(), text(), text(), text())
         }
-        val binding = if (version == BOUND_VERSION) ByteArray(BINDING_BYTES).also(input::readFully) else null
-        require(ready.distinctBy { it.track.number }.size == ready.size && input.available() == 0)
-        return Job(id, expires, metadata, selected, ready, binding)
+        val bound = version == BOUND_VERSION
+        require(ready.distinctBy { it.track.number }.size == ready.size)
+        // The verified envelope includes the opaque commitment. Never interpret or strip it.
+        require(input.available() == if (bound) BINDING_BYTES else 0)
+        return Job(id, expires, metadata, selected, ready, bound)
     }
 }

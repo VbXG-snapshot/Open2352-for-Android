@@ -4,23 +4,35 @@ package org.open2352.player.rip.verification.ctdb
 import java.io.Closeable
 import java.util.concurrent.CancellationException
 
-/** Neither the 4ddf769 HTTP client nor the 2.2.6 software licence grants third-party
- * HTTPS access. Do not infer these permissions from local verification or backend flags. */
+/** No production service configured. XML interoperability is not authority to access a host. */
 internal object CtdbDirectPolicy {
+    // A reviewed origin and a separate release decision are both required. Neither
+    // can be supplied by preferences, a response, an Intent or a pending capture.
+    val mirror: CtdbMirror? = null
     const val directLookupAllowed = false
     const val directRecoveryDownloadAllowed = false
 }
 
 /** One instance per applied consent generation, shared by jobs and prefetch. The
  * predicate must include the current revision. Revocation is permanent and synchronous. */
-internal class CtdbDirectAccess private constructor(val revision: Long, private val current: (Long?) -> Boolean) {
-    constructor(revision: Long, current: () -> Boolean) : this(revision, { _ -> current() })
+internal class CtdbDirectAccess private constructor(val revision: Long, val service: CtdbService,
+                                                     val recoveryAllowed: Boolean, private val current: (Long?) -> Boolean) {
+    constructor(revision: Long, service: CtdbService, recoveryAllowed: Boolean = false, current: () -> Boolean) :
+        this(revision, service, recoveryAllowed, { _ -> current() })
+
+    constructor(revision: Long, service: java.net.URI, recoveryAllowed: Boolean = false, current: () -> Boolean) :
+        this(revision, CtdbService.injected(service), recoveryAllowed, current)
 
     /** Check the parent first, then the flight's live subscribers against the transport's
-     * exact clock sample. Both predicates run outside the dispatch lock. */
-    internal fun lookupFlight(wanted: (Long?) -> Boolean) = CtdbDirectAccess(revision) { sampledAt ->
+     * exact clock sample. A lookup flight never inherits the recovery capability. */
+    internal fun lookupFlight(wanted: (Long?) -> Boolean) = CtdbDirectAccess(revision, service, false) { sampledAt ->
         checkActive()
         wanted(sampledAt)
+    }
+
+    internal fun recoveryTransfer(wanted: () -> Boolean) = CtdbDirectAccess(revision, service, recoveryAllowed) { _ ->
+        checkActive()
+        wanted()
     }
 
     // A lookup flight or a repair transfer checks its parent through current().

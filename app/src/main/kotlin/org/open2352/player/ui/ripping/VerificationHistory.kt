@@ -3,9 +3,18 @@ package org.open2352.player.ui.ripping
 
 import android.app.Activity
 import android.app.AlertDialog
+import android.content.Context
 import android.content.Intent
 import android.os.Handler
 import android.os.Looper
+import android.view.Gravity
+import android.widget.Button
+import android.widget.LinearLayout
+import android.widget.TextView
+import android.widget.Toast
+import org.open2352.player.R
+import org.open2352.player.meta.MetadataLogExporter
+import org.open2352.player.ui.ThemeUtils
 import org.open2352.player.rip.RipCommitGate
 import org.open2352.player.rip.secure.VerificationDiscLayout
 import org.open2352.player.rip.secure.VerificationTrack
@@ -36,9 +45,64 @@ internal class VerificationHistory(
     private val activity: Activity, output: RipOutputAccess,
     private val consent: CtdbDirectConsent = CtdbDirectConsent.shared(activity),
     private val download: CtdbRecoveryDownload = CtdbRecoveryDownload(),
-    private val publisher: RepairCopyPublisher = RepairCopyPublisher(output::allocateJob)
+    private val publisher: RepairCopyPublisher = RepairCopyPublisher(output::allocateJob),
+    val reportExport: ReportExport = ReportExport(),
+    private val dialogShown: (AlertDialog) -> Unit = {}
 ) {
-    companion object { const val REQUEST = 1007 }
+    companion object {
+        const val REQUEST = 1007
+        const val EXPORT_REQUEST = 1008
+        internal val exportWorker = java.util.concurrent.Executors.newSingleThreadExecutor()
+    }
+
+    /** Retained across rotation, never in a Bundle. A job ID cannot identify one report. */
+    class ReportExport {
+        private var text: String? = null
+        private var handled = false
+
+        fun start(activity: Activity, entry: VerificationQueue.Entry) {
+            if (text != null) return
+            text = entry.text
+            handled = false
+            try {
+                activity.startActivityForResult(Intent(Intent.ACTION_CREATE_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "text/plain"
+                    putExtra(Intent.EXTRA_LOCAL_ONLY, true)
+                    putExtra(Intent.EXTRA_TITLE, "Open2352-${entry.id}.txt")
+                }, EXPORT_REQUEST)
+            } catch (_: RuntimeException) {
+                text = null
+                Toast.makeText(activity, "导出失败：无法打开系统文件选择器。", Toast.LENGTH_LONG).show()
+            }
+        }
+
+        fun result(app: Context, code: Int, data: Intent?) {
+            if (handled) return
+            handled = true
+            val snapshot = text
+            fun finish(message: String) {
+                text = null
+                Toast.makeText(app, message, Toast.LENGTH_LONG).show()
+            }
+            if (code != Activity.RESULT_OK) return finish("已取消导出报告。")
+            if (snapshot == null) return finish("导出失败：请重新选择校验记录。")
+            val uri = data?.data?.takeIf { it.scheme == "content" && !it.authority.isNullOrEmpty() }
+                ?: return finish("导出失败：保存位置无效。")
+            exportWorker.execute {
+                val outcome = try {
+                    MetadataLogExporter.write(app.contentResolver, uri, snapshot)
+                    "报告已导出。"
+                } catch (_: Exception) { "导出失败：请检查文件权限和剩余空间。" }
+                Handler(Looper.getMainLooper()).post { finish(outcome) }
+            }
+        }
+    }
+
+    fun exportResult(code: Int, data: Intent?) {
+        if (!closed) reportExport.result(app, code, data)
+    }
+
     private data class Selection(val id: String, val database: VerificationDatabase,
                                  val candidate: ManualChoice? = null, val format: RepairFormat = RepairFormat.WAV)
 
@@ -67,7 +131,7 @@ internal class VerificationHistory(
     private var running: RipCommitGate? = null
     private var closed = false
     private var directRun: CtdbRepairControl? = null
-    private val direct by lazy { CtdbDirectWorkflow(consent, download, refs) }
+    private val direct by lazy { CtdbDirectWorkflow(consent, download) }
     private var visible = false
 
     fun visible(value: Boolean) { visible = value }
@@ -88,7 +152,7 @@ internal class VerificationHistory(
     private fun show(builder: AlertDialog.Builder) {
         if (closed || activity.isFinishing || activity.isDestroyed) return
         dialog?.dismiss()
-        dialog = builder.show()
+        dialog = builder.show().also(dialogShown)
     }
     private fun message(text: String) = show(AlertDialog.Builder(activity).setMessage(text)
         .setPositiveButton(android.R.string.ok, null))
@@ -114,7 +178,7 @@ internal class VerificationHistory(
 
     private fun activeAccess(state: CtdbVerdict): CtdbDirectAccess? {
         if (!consent.enabled || state.expiresAtMillis <= System.currentTimeMillis()) return null
-        val access = consent.access()?.takeIf { it.revision == state.revision } ?: return null
+        val access = consent.access()?.takeIf { it.revision == state.revision && it.service == state.service } ?: return null
         return try { access.checkActive(); access } catch (_: CtdbDirectException) { null }
     }
 
@@ -153,23 +217,45 @@ internal class VerificationHistory(
         }
     }
 
+    private fun reportDialog(title: String, entry: VerificationQueue.Entry): AlertDialog.Builder {
+        val builder = AlertDialog.Builder(activity)
+        val header = LinearLayout(builder.context).apply {
+            gravity = Gravity.CENTER_VERTICAL
+            setPaddingRelative(ThemeUtils.dp(context, 24f), ThemeUtils.dp(context, 8f), ThemeUtils.dp(context, 8f), 0)
+            addView(TextView(context).apply { text = title; textSize = 20f },
+                LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f))
+            addView(Button(context, null, android.R.attr.buttonBarButtonStyle).apply {
+                text = "导出报告"
+                setOnClickListener {
+                    show(AlertDialog.Builder(activity).setTitle("导出报告")
+                        .setMessage("报告包含本地文件路径。请保存到可信位置，分享前注意检查。")
+                        .setPositiveButton("选择保存位置") { prompt, _ ->
+                            if (!closed && dialog === prompt && dialog?.isShowing == true) reportExport.start(activity, entry)
+                        }
+                        .setNegativeButton(android.R.string.cancel, null))
+                }
+            })
+        }
+        return builder.setCustomTitle(header)
+    }
+
     private fun detail(entry: VerificationQueue.Entry, state: CtdbVerdict?) {
-        if (state == null || entry.id != state.jobId) return manual(entry)
+        if (state == null || entry.id != state.jobId || entry.verdictVersion != state.version)
+            return manual(entry, unlinked = true)
         val access = activeAccess(state)
-        val records = if (access == null) emptyList() else available(state, access)
+        val records = if (access == null || !consent.downloadEnabled) emptyList() else available(state, access)
         val inactive = when {
             state.expiresAtMillis <= System.currentTimeMillis() -> "暂存已过期。"
             !consent.enabled -> "当前版本的 CTDB 联网功能不可用。"
             access == null -> "原联网授权已失效。"
-            state.candidates.isNotEmpty() && records.isEmpty() -> "当前恢复下载不可用。"
+            consent.downloadEnabled && state.candidates.isNotEmpty() && records.isEmpty() -> "当前恢复下载不可用。"
             else -> null
         }
-        val builder = AlertDialog.Builder(activity).setTitle("CTDB 校验结果")
+        val builder = reportDialog("CTDB 校验结果", entry)
             .setMessage(buildString {
                 if (inactive != null) appendLine("$inactive 以下仅为历史记录。\n")
-                appendLine(entry.text)
-                val description = state.describe()
-                if (!entry.text.contains(description)) append("\n最新状态：\n$description")
+                if (consent.enabled && !consent.downloadEnabled) appendLine(activity.getString(R.string.rip_ctdb_direct_lookup_only))
+                append(displayText(entry.text))
             })
             .setNeutralButton("高级离线导入") { _, _ -> manual(entry) }
             .setNegativeButton(android.R.string.cancel, null)
@@ -215,8 +301,8 @@ internal class VerificationHistory(
             val result = try {
                 if (offer == null) {
                     main.post { if (directRun === control) dialog?.setMessage("正在查询和比对 CTDB…") }
-                    direct.retry(state, control.gate::isCancelled)
-                } else direct.repair(offer, publisher, control) { phase ->
+                    direct.retryReport(state, control.gate::isCancelled)
+                } else direct.repairReport(offer, publisher, control) { phase ->
                     main.post {
                         if (!closed && directRun === control) dialog?.setMessage(if (phase == CtdbVerdict.Phase.DOWNLOADING)
                             "正在下载恢复数据…" else "正在修复、复验并发布副本…")
@@ -234,18 +320,22 @@ internal class VerificationHistory(
                 directRun = null
                 dialog?.dismiss()
                 if (!visible) return@post
-                if (result != null) detail(VerificationQueue.Entry(state.jobId,
-                    "任务 ${state.jobId}\n${result.describe()}"), result)
+                if (result != null) detail(result.entry, result.verdict)
                 else error?.let(::message)
             }
         }
     }
 
-    private fun manual(entry: VerificationQueue.Entry) {
-        show(AlertDialog.Builder(activity).setTitle("本地校验记录")
-            .setMessage(entry.text + "\n\n暂存有效期内可选取有权使用的本地参考文件。不会发送网络请求。")
+    private fun displayText(text: String) = if (consent.downloadEnabled) text else CtdbVerdict.lookupOnlyText(text)
+
+    private fun manual(entry: VerificationQueue.Entry, unlinked: Boolean = false) {
+        show(reportDialog("本地校验记录", entry)
+            .setMessage(buildString {
+                if (unlinked) appendLine("此报告未关联当前联网判定，仅供查看和导出。\n")
+                append(displayText(entry.text))
+                append("\n\n暂存有效期内可选取有权使用的本地参考文件。不会发送网络请求。")
+            })
             .setPositiveButton("CTDB XML") { _, _ -> pick(Selection(entry.id, VerificationDatabase.CTDB)) }
-            .setNeutralButton("AccurateRip dBAR") { _, _ -> pick(Selection(entry.id, VerificationDatabase.ACCURATE_RIP)) }
             .setNegativeButton(android.R.string.cancel, null))
     }
 

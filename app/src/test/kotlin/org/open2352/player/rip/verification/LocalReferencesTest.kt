@@ -7,9 +7,6 @@ import org.junit.Test
 import org.junit.rules.TemporaryFolder
 import org.open2352.player.rip.secure.VerificationTrack
 import org.open2352.player.rip.verification.jobs.VerificationQueue
-import java.nio.ByteBuffer
-import java.nio.ByteOrder
-
 class LocalReferencesTest {
     @get:Rule val temp = TemporaryFolder()
     private fun capture(full: Boolean = true): String {
@@ -23,6 +20,74 @@ class LocalReferencesTest {
         }
     }
     private val xml = """<ctdb xmlns="http://db.cuetools.net/ns/mmd-1.0#"><entry crc32="1234abcd" confidence="3" toc="0:300"/></ctdb>"""
+
+    @Test fun v1ChoiceAloneDoesNotBindButAnyLegacyEvidenceBlocksRepairAndPreservesHistory() {
+        val id = capture()
+        val queue = VerificationQueue(temp.root)
+        val historical = "AccurateRip dBAR · V2 匹配\r\n历史证据不可改写。\n"
+        queue.record(id, historical) { false }
+        val job = temp.root.resolve("verification-jobs/$id")
+        fun compare() = LocalReferences(temp.root).compare(id, VerificationDatabase.CTDB, xml.byteInputStream()) { false }
+        assertEquals(1, compare().candidates.size)
+        val old = job.resolve("checkpoint").readBytes()
+        for (name in listOf("ar-binding", "ar-required", "ar-checkpoint.part")) {
+            val file = job.resolve(name)
+            file.writeBytes(byteArrayOf(1))
+            val result = compare()
+            assertTrue(name, result.candidates.isEmpty())
+            assertTrue(result.text, result.text.contains("旧任务") && result.text.contains("原文件"))
+            assertArrayEquals(old, job.resolve("checkpoint").readBytes())
+            assertTrue(file.delete())
+        }
+        job.resolve("checkpoint").bindHistoricalCheckpoint()
+        val bound = job.resolve("checkpoint").readBytes()
+        assertTrue(compare().candidates.isEmpty()) // v2 with both markers lost cannot become v1.
+        assertArrayEquals(bound, job.resolve("checkpoint").readBytes())
+        assertEquals(historical, queue.history().last())
+        assertTrue(job.resolve("1.pcm").exists())
+    }
+
+    @Test fun observedV1BindingCannotDisappearAfterBothMarkersAreLostAndTheJobIsReopened() {
+        for (viaSweep in listOf(false, true)) {
+            val id = capture()
+            val folder = temp.root.resolve("verification-jobs/$id")
+            val checkpoint = folder.resolve("checkpoint").readBytes()
+            val markers = listOf("ar-binding", "ar-required").map { folder.resolve(it) }
+            val refs = LocalReferences(temp.root)
+            val choice = refs.compare(id, VerificationDatabase.CTDB, xml.byteInputStream()) { false }.candidates.single()
+            markers.forEach { it.writeBytes(ByteArray(32) { 42 }) }
+            if (viaSweep) VerificationJobStore(temp.root).cleanup(verifyPcm = false)
+            else VerificationJobStore(temp.root).acquire(id)!!.use { assertFalse(it.canProcessIndependently()) }
+            markers.forEach { assertTrue(it.delete()) }
+            val restarted = LocalReferences(temp.root).compare(id, VerificationDatabase.CTDB, xml.byteInputStream()) { false }
+            assertTrue(restarted.text, restarted.candidates.isEmpty() && restarted.text.contains("旧任务"))
+            val text = refs.repair(id, choice, byteArrayOf().inputStream(), true,
+                org.open2352.player.rip.verification.publication.RepairFormat.WAV,
+                org.open2352.player.rip.verification.publication.RepairCopyPublisher { error("No allocation") },
+                org.open2352.player.rip.RipCommitGate())
+            assertTrue(text, text.contains("旧任务"))
+            assertArrayEquals(checkpoint, folder.resolve("checkpoint").readBytes())
+            assertEquals(300L * 2352, folder.resolve("1.pcm").length())
+            assertTrue(VerificationJobStore(temp.root).delete(id))
+            assertFalse(folder.exists())
+        }
+    }
+
+    @Test fun staleSelectionCannotReadRecoveryDataAfterAJobIsBoundOrAcrossJobs() {
+        val id = capture()
+        val other = capture()
+        val refs = LocalReferences(temp.root)
+        val candidate = refs.compare(id, VerificationDatabase.CTDB, xml.byteInputStream()) { false }.candidates.single()
+        val source = object : java.io.InputStream() { override fun read(): Int = error("Recovery bytes must not be read") }
+        fun attempt(job: String) = refs.repair(job, candidate, source, true,
+            org.open2352.player.rip.verification.publication.RepairFormat.WAV,
+            org.open2352.player.rip.verification.publication.RepairCopyPublisher { error("No allocation") },
+            org.open2352.player.rip.RipCommitGate())
+        assertThrows(IllegalArgumentException::class.java) { attempt(other) }
+        temp.root.resolve("verification-jobs/$id/checkpoint").bindHistoricalCheckpoint()
+        assertTrue(attempt(id).contains("旧任务"))
+        assertEquals(1, LocalReferences(temp.root).compare(other, VerificationDatabase.CTDB, xml.byteInputStream()) { false }.candidates.size)
+    }
 
     @Test fun importsAssociateEvidenceByIdAndRejectConflictingDuplicates() {
         val id = capture()
@@ -70,9 +135,6 @@ class LocalReferencesTest {
         val crc = java.util.zip.CRC32().apply { update(original, 23520, original.size - 47040) }.value
         val input = xml.replace("1234abcd", crc.toString(16).padStart(8, '0'))
         val refs = LocalReferences(temp.root)
-        val pressing = ByteBuffer.allocate(22).order(ByteOrder.LITTLE_ENDIAN)
-            .put(1).putInt(300).putInt(601).putInt(0x02000401).put(5).putInt(0).putInt(0).array()
-        assertTrue(refs.compare(id, VerificationDatabase.ACCURATE_RIP, pressing.inputStream()) { false }.text.contains("不匹配"))
         val candidate = refs.compare(id, VerificationDatabase.CTDB, input.byteInputStream()) { false }.candidates.single()
         val out = temp.newFolder()
         val publisher = org.open2352.player.rip.verification.publication.RepairCopyPublisher {
@@ -87,7 +149,8 @@ class LocalReferencesTest {
         assertTrue(out.listFiles()!!.isEmpty())
         val report = refs.repair(id, candidate, raw.inputStream(), true, wav, publisher, gate)
         assertTrue(report, report.contains("已发布 WAV 副本"))
-        assertTrue(report, report.contains("AccurateRip 复验匹配"))
+        assertFalse(report, report.contains("AccurateRip"))
+        assertTrue(report, report.contains("CTDB 复验通过"))
         assertEquals(report, VerificationQueue(temp.root).history().first())
         assertArrayEquals(original, out.listFiles()!!.single().readBytes().copyOfRange(44, 44 + original.size))
         store.acquire(id)!!.use { assertArrayEquals(damaged, it.tracks.single().pcm.open().use { stream -> stream.readBytes() }) }
@@ -109,17 +172,14 @@ class LocalReferencesTest {
         assertEquals(1, VerificationQueue(temp.root).history().size)
     }
 
-    @Test fun dbarComparesBothVersionsWithoutGuessingVersionOrUsingZeroConfidence() {
+    @Test fun binaryInputCannotBeImportedAsXmlOrRetainAnEarlierRepairSelection() {
         val id = capture()
-        val dbar = ByteBuffer.allocate(22).order(ByteOrder.LITTLE_ENDIAN)
-            .put(1).putInt(300).putInt(601).putInt(0x02000401).put(5).putInt(0).putInt(0).array()
         val action = LocalReferences(temp.root)
-        val report = action.compare(id, VerificationDatabase.ACCURATE_RIP, dbar.inputStream()) { false }
-        assertTrue(report.text, report.text.contains("V1/V2 匹配"))
-        assertTrue(report.candidates.isEmpty())
-        dbar[13] = 0
-        val empty = action.compare(id, VerificationDatabase.ACCURATE_RIP, dbar.inputStream()) { false }
-        assertFalse(empty.text.contains("V1/V2 匹配"))
-        assertTrue(empty.text.contains("无有效参考"))
+        val selected = action.compare(id, VerificationDatabase.CTDB, xml.byteInputStream()) { false }.candidates.single()
+        assertThrows(IllegalArgumentException::class.java) {
+            action.compare(id, VerificationDatabase.CTDB, ByteArray(22).inputStream()) { false }
+        }
+        assertNull(action.offsetFor(id, selected))
+        assertEquals(1, VerificationQueue(temp.root).history().size)
     }
 }

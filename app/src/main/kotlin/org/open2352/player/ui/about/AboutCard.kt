@@ -7,6 +7,8 @@ import android.widget.ScrollView
 import android.widget.TextView
 import org.open2352.player.R
 import org.open2352.player.ui.ThemeUtils
+import org.open2352.player.ui.appearance.setActionAccent
+import org.open2352.player.ui.appearance.setFieldAccent
 import org.open2352.player.ui.overlay.CardHost
 import java.io.ByteArrayOutputStream
 
@@ -22,6 +24,7 @@ class AboutCard(
 ) {
     private val origin = IntArray(2)
     private val back: TextView = card.findViewById(R.id.about_back)
+    private val revoke: TextView = card.findViewById(R.id.settings_revoke_ctdb)
     private var page = "home"
     private var openedAt = 0L
     private var pendingRestore: android.os.Bundle? = null
@@ -60,7 +63,19 @@ class AboutCard(
 
     fun setAccent(color: Int) {
         accent = color
-        back.setTextColor(color)
+        back.setActionAccent(color)
+        revoke.setActionAccent(color)
+        card.findViewById<TextView>(R.id.settings_verification_history).setActionAccent(color)
+        card.findViewById<View>(R.id.settings_theme).setFieldAccent(color)
+        card.findViewById<TextView>(R.id.about_detail_body).setLinkTextColor(color)
+        themeMenu?.refreshAccent()
+    }
+
+    internal fun showCtdbRevocation(available: Boolean, pending: Boolean, onRevoke: () -> Unit) {
+        revoke.visibility = if (available || pending) View.VISIBLE else View.GONE
+        revoke.isEnabled = available && !pending
+        revoke.setText(if (pending) R.string.settings_revoking_ctdb else R.string.settings_revoke_ctdb)
+        revoke.setOnClickListener { if (it.isEnabled) onRevoke() }
     }
 
     fun bindSettings(button: View, onVerificationHistory: () -> Unit = {}, onThemeSelected: (String) -> Unit) {

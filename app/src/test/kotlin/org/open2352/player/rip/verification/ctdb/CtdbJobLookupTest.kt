@@ -52,17 +52,17 @@ class CtdbJobLookupTest {
     private val repository = CtdbLookupRepository(client, Executor { execute(it) })
     private val owner = CtdbDirectConsent({ temp.root }, true, true, repository, inline, { true })
     private val workflow by lazy { CtdbDirectWorkflow(owner) }
-    private val draft = CtdbDirectChoice.confirmed(CtdbLocalChoices(true, false, true))
+    private val draft = fixtureChoice(CtdbLocalChoices(true, true))
 
     private fun failedJob(expiry: Long = System.currentTimeMillis() + 60_000): CtdbVerdict {
-        val grant = owner.commit(draft)!!
+        owner.commit(draft)!!
         val id = store.begin(directDisc.tracks, expiresAtMillis = expiry).use { capture ->
             for (track in directDisc.tracks) {
                 capture.beginTrack(track.number)
                 capture.write(ByteArray((track.endLbaExclusive - track.beginLba) * 2352))
                 capture.published("original.wav", "original")
             }
-            CtdbDirectStateV1.bind(temp.root, capture, raw, grant.revision, CtdbQueryStatus.PENDING)
+            CtdbDirectStateV2.bind(temp.root, capture, raw, owner.access()!!, CtdbQueryStatus.PENDING)
             capture.commit("v=1;generation=7;ar=false;ctdb=true;offset=unknown;mode=SafeLocalConsistency;" +
                 "policy=AllowLocalConsistency;source=original;failed=0;layout=$raw")
         }

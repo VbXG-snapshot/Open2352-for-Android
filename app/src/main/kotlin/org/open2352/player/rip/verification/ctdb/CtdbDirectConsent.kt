@@ -18,13 +18,13 @@ import org.open2352.player.rip.verification.DiscSnapshot
 import org.open2352.player.rip.verification.VerificationJobStore
 import org.open2352.player.scsi.Toc
 
-data class CtdbLocalChoices(val verification: Boolean, val accurateRip: Boolean, val ctdb: Boolean)
+data class CtdbLocalChoices(val verification: Boolean, val ctdb: Boolean)
 
 /** A confirmed draft has no authority until the user applies it and persistence succeeds. */
 @ConsistentCopyVisibility
-data class CtdbDirectChoice internal constructor(val previous: CtdbLocalChoices, val revision: Long) {
+data class CtdbDirectChoice internal constructor(val previous: CtdbLocalChoices, val revision: Long, val service: CtdbService) {
     internal companion object {
-        fun confirmed(previous: CtdbLocalChoices) = CtdbDirectChoice(previous, 0L)
+        fun confirmed(previous: CtdbLocalChoices, service: CtdbService) = CtdbDirectChoice(previous, 0L, service)
     }
 }
 
@@ -39,17 +39,20 @@ internal class CtdbDirectConsent(
     private val revokeIo: Executor = Executor { it.run() }
 ) {
     companion object {
-        const val available = CtdbDirectPolicy.directLookupAllowed && CtdbDirectPolicy.directRecoveryDownloadAllowed
+        val available get() = CtdbDirectTransport.production.lookupAllowed
         private var instance: CtdbDirectConsent? = null
         @Synchronized fun shared(context: Context): CtdbDirectConsent {
             val app = context.applicationContext
-            return instance ?: CtdbDirectConsent({ app.noBackupFilesDir }, CtdbDirectPolicy.directLookupAllowed,
+            return instance ?: CtdbDirectConsent({ app.noBackupFilesDir }, available,
                 CtdbDirectPolicy.directRecoveryDownloadAllowed, CtdbLookupRepository(),
                 Executors.newSingleThreadExecutor(), revokeIo = Executors.newSingleThreadExecutor()).also { instance = it }
         }
     }
 
-    val enabled = lookup && download
+    // v3 includes the operator and protocol. A URI-only v2 grant is never migrated.
+    private val service = repository.service
+    val enabled = lookup && service != null
+    val downloadEnabled = enabled && download && !repository.readOnly
     private val file get() = File(root(), "ctdb-direct-consent")
     private val activation get() = File(root(), "ctdb-direct-active")
     private val blocked get() = File(root(), "ctdb-direct-blocked")
@@ -57,7 +60,8 @@ internal class CtdbDirectConsent(
     // even while a superseded enable is blocked in fsync.
     private val storage = Any()
     @Volatile private var change = 0L
-    private var persistedOff = false
+    @Volatile private var persistedOff = false
+    val mayNeedRevocation get() = !persistedOff
     @Volatile private var loaded = false
     @Volatile var choice: CtdbDirectChoice? = null
         private set
@@ -68,26 +72,37 @@ internal class CtdbDirectConsent(
     private fun readChoice(): CtdbDirectChoice? {
         val fields = file.readDirectRecord() ?: return null
         if (root().list()?.contains(blocked.name) != false) return null
-        if (fields.size != 5 || fields[0] != "1" ||
-            activation.readDirectRecord() != listOf("1", fields[1])) return null
+        if (service == null || fields.size != 6 || fields[0] != "3" || fields[2] != service.id ||
+            fields[3] != service.protocol.toString() || activation.readDirectRecord() != fields.take(4)) return null
         val revision = fields[1].toLongOrNull()?.takeIf { it > 0 && it.toString() == fields[1] } ?: return null
-        val previous = CtdbLocalChoices(fields[2].toBooleanStrictOrNull() ?: return null,
-            fields[3].toBooleanStrictOrNull() ?: return null, fields[4].toBooleanStrictOrNull() ?: return null)
-        return CtdbDirectChoice(previous, revision)
+        val previous = CtdbLocalChoices(fields[4].toBooleanStrictOrNull() ?: return null,
+            fields[5].toBooleanStrictOrNull() ?: return null)
+        return CtdbDirectChoice(previous, revision, service)
     }
 
-    private fun grant(value: CtdbDirectChoice) = CtdbDirectAccess(value.revision) {
+    private fun grant(value: CtdbDirectChoice) = CtdbDirectAccess(value.revision, value.service, downloadEnabled) {
         enabled && choice == value && token?.revision == value.revision
     }
 
+    // A disabled build cannot grant access, but it can inherit records from a previous
+    // release. Only a successful directory listing proves a clean offline installation.
+    private fun noRecords(): Boolean = try {
+        val names = root().list()
+        names != null && file.name !in names && activation.name !in names
+    } catch (_: Exception) { false }
+
+    private fun savedChoice() = try { if (enabled) readChoice() else null } catch (_: Exception) { null }
+
     /** Worker-only. A racing settings commit always wins over startup restoration. */
     fun restore(): CtdbDirectChoice? {
-        if (!enabled || loaded) return choice?.takeIf { it.revision == token?.revision }
-        val saved = try { readChoice() } catch (_: Exception) { null }
+        if (loaded) return choice?.takeIf { it.revision == token?.revision }
+        val saved = savedChoice()
+        val clean = saved == null && noRecords()
         synchronized(this) {
             if (!loaded) {
                 choice = saved
                 token = saved?.let(::grant)
+                persistedOff = clean
                 loaded = true
             }
             return choice?.takeIf { it.revision == token?.revision }
@@ -116,15 +131,18 @@ internal class CtdbDirectConsent(
 
     private fun persist(next: CtdbDirectChoice?, serial: Long) = synchronized(storage) {
         check(serial == change) { "Superseded consent" }
-        invalidateRecords()
-        if (next != null) {
-            val local = next.previous
-            // Windows cannot rename onto an existing file. Both are already inert.
+        if (next != null || !noRecords()) {
+            invalidateRecords()
+            // Both files are inert. Keep the veto until a new explicit grant succeeds.
             file.delete()
             activation.delete()
-            file.writeDirectRecord("1;${next.revision};${local.verification};${local.accurateRip};${local.ctdb}")
+        }
+        if (next != null) {
+            val local = next.previous
+            val grant = "3;${next.revision};${next.service.id};${next.service.protocol}"
+            file.writeDirectRecord("$grant;${local.verification};${local.ctdb}")
             check(serial == change) { "Superseded consent" }
-            activation.writeDirectRecord("1;${next.revision}")
+            activation.writeDirectRecord(grant)
             check(serial == change && blocked.delete()) { "Could not activate consent" }
         }
         val current = synchronized(this) {
@@ -142,7 +160,7 @@ internal class CtdbDirectConsent(
      * persistence receipt. Settings must use commitAsync before acknowledging Apply. */
     fun commit(draft: CtdbDirectChoice?): CtdbDirectChoice? {
         val outcome = AtomicReference<Result<CtdbDirectChoice?>?>()
-        val pending = request(draft, outcome::set)
+        val pending = request(draft) { result, _ -> outcome.set(result) }
         val completed = outcome.get() ?: return pending
         return completed.getOrElse { if (it is IOException) throw it else null }
     }
@@ -150,20 +168,33 @@ internal class CtdbDirectConsent(
     /** Completion may run inline or on a worker. A positive revision can retain an
      * existing applied grant but must never resurrect a stale or pending one. */
     fun commitAsync(draft: CtdbDirectChoice?, complete: (Result<CtdbDirectChoice?>) -> Unit) {
-        request(draft, complete)
+        request(draft) { result, _ -> complete(result) }
     }
 
-    private fun request(draft: CtdbDirectChoice?, complete: (Result<CtdbDirectChoice?>) -> Unit): CtdbDirectChoice? {
+    /** App settings can revoke before either restore() or its UI callback. Recover only
+     * the local flags of a valid grant, never install its token just to turn it off. */
+    fun revokeAsync(complete: (Result<CtdbDirectChoice?>, CtdbLocalChoices?) -> Unit) {
+        request(null, complete)
+    }
+
+    private fun request(draft: CtdbDirectChoice?,
+        complete: (Result<CtdbDirectChoice?>, CtdbLocalChoices?) -> Unit): CtdbDirectChoice? {
         val serial: Long
         val old: CtdbDirectAccess?
         val next: CtdbDirectChoice?
+        val previous: CtdbLocalChoices?
         synchronized(this) {
-            if (!enabled || (draft == null && persistedOff) || (draft != null && draft.revision != 0L)) {
-                val retained = draft != null && draft == choice && token != null
-                if (draft == null || retained) complete(Result.success(draft))
-                else complete(Result.failure(IllegalStateException("No active consent")))
-                return draft?.takeIf { retained }
+            if (draft == null && persistedOff) {
+                complete(Result.success(null), null)
+                return null
             }
+            if (draft != null && (!enabled || draft.revision != 0L || draft.service != service)) {
+                val retained = enabled && draft == choice && token != null
+                if (retained) complete(Result.success(draft), null)
+                else complete(Result.failure(IllegalStateException("No active consent")), null)
+                return draft.takeIf { retained }
+            }
+            previous = choice?.takeIf { token != null }?.previous
             serial = ++change
             next = draft?.copy(revision = UUID.randomUUID().mostSignificantBits and Long.MAX_VALUE)
             old = token
@@ -180,14 +211,17 @@ internal class CtdbDirectConsent(
         try {
             worker.execute {
                 old?.revoke()
+                // An earlier restore (or revoke) may have seen temporarily unreadable
+                // storage. Retry the local snapshot before invalidating the records.
+                val local = if (next == null) previous ?: savedChoice()?.previous else null
                 val result = try {
                     persist(next, serial)
                     Result.success(next)
                 } catch (e: Exception) { failure(e) }
-                complete(result)
+                complete(result, local)
             }
         } catch (e: RejectedExecutionException) {
-            complete(failure(e))
+            complete(failure(e), previous)
         }
         return next
     }
@@ -197,7 +231,8 @@ internal class CtdbDirectConsent(
     /** Worker-only, with a live, freshly verified lease. Never use current media for a job. */
     fun accessFor(lease: VerificationJobStore.Lease): CtdbDirectAccess? {
         val current = restore() ?: return null
-        val state = CtdbDirectStateV1.read(root(), lease) ?: return null
+        if (!lease.canProcessIndependently()) return null
+        val state = CtdbDirectStateV2.read(root(), lease, current.service) ?: return null
         if (state.consentRevision != current.revision || readChoice() != current) return null
         return access()?.takeIf { it.revision == state.consentRevision }
     }
@@ -240,11 +275,14 @@ internal class CtdbPrefetch(private val consent: CtdbDirectConsent,
         if (current !== next || !next.proven.get() || next.subscription != null) return
         val access = consent.access()?.takeIf { it.revision == next.choice.revision } ?: return
         val layout = next.toc.discSnapshot.layout ?: return
+        if (consent.repository.readOnly) delivery.execute {
+            if (current === next && consent.access() === access && next.status.get() == CtdbQueryStatus.PENDING)
+                result(CtdbQueryStatus.PENDING)
+        }
         next.subscription = consent.repository.prefetch(layout, access,
             eligible = { current === next && next.proven.get() }, slot = next.slot) { response ->
             if (current !== next || consent.access() !== access) return@prefetch
-            val status = response.fold({ if (it.entries.isEmpty()) CtdbQueryStatus.NOT_LISTED else CtdbQueryStatus.FOUND },
-                { CtdbQueryStatus.FAILED })
+            val status = CtdbQueryStatus.from(response)
             next.status.set(status)
             delivery.execute { if (current === next && consent.access() === access) result(status) }
         }

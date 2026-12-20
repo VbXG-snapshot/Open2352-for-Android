@@ -24,7 +24,7 @@ internal class VerificationQueue(private val root: File) {
     private val reports = File(root, "verification-reports")
 
     fun pending(): List<String> {
-        val done = published().map { it.nameWithoutExtension.substringAfter('_') }.toSet()
+        val done = published().map { it.jobId }.toSet()
         return jobs.entriesOrAbsent().filter {
             validId(it.name) && it.name !in done && it.containsEntry("checkpoint") && !it.containsEntry(REPORTED)
         }.map { it.name }
@@ -34,22 +34,36 @@ internal class VerificationQueue(private val root: File) {
         it.extension == "txt" && it.name.substringBefore('_').toLongOrNull() != null
     }.sortedByDescending { it.name.substringBefore('_').toLong() }
 
-    data class Entry(val id: String, val text: String)
+    // The rename commits both TXT and its verdict identity. Legacy and offline reports
+    // keep the original <sequence>_<job>.txt name and never inherit an online action.
+    private val File.jobId get() = nameWithoutExtension.substringAfter('_').substringBefore('_')
+    private val File.versionToken get() = nameWithoutExtension.substringAfter('_').substringAfter('_', "")
+    data class Entry(val id: String, val text: String, val verdictVersion: String? = null)
+
+    /** Inspect names, not readable bodies: even an unreadable newer TXT fences an old grant. */
+    fun isCurrent(id: String, version: String): Boolean = try {
+        val files = published().filter { it.jobId == id }
+        // The first comparison saves evidence before publication so a stopped queue can resume.
+        if (files.isEmpty()) !File(jobs, id).containsEntry(REPORTED)
+        else files.firstOrNull { it.versionToken.isNotEmpty() }?.versionToken == version
+    } catch (_: IOException) { false }
 
     fun entries(): List<Entry> = try {
         published().take(HISTORY_LIMIT).mapNotNull {
-            val id = it.nameWithoutExtension.substringAfter('_')
+            val id = it.jobId
             if (!validId(id)) return@mapNotNull null
-            try { Entry(id, it.readText()) } catch (_: IOException) { null }
+            try { Entry(id, it.readText(), it.versionToken.takeIf(::validId)) } catch (_: IOException) { null }
         }
     } catch (_: IOException) { emptyList() }
 
     fun history(): List<String> = entries().map { it.text }
 
     /** Called on the same serial worker as drain; never derive identity from display text. */
-    fun record(id: String, text: String, cancellation: VerificationCancellation) {
-        require(validId(id))
-        publish(id, text, cancellation)
+    fun record(id: String, text: String, cancellation: VerificationCancellation) =
+        record(Entry(id, text), cancellation)
+
+    fun record(entry: Entry, cancellation: VerificationCancellation) {
+        publish(entry, cancellation)
         trim()
     }
 
@@ -57,18 +71,23 @@ internal class VerificationQueue(private val root: File) {
         val excess = published().drop(HISTORY_LIMIT)
         if (excess.isEmpty()) return
         val retained = jobs.entriesOrAbsent().associateBy { it.name }
-        for (report in excess) {
+        // Delete oldest first: an interrupted trim must never expose a superseded verdict.
+        for (report in excess.asReversed()) {
             // Write the marker *before* removing the only other evidence of completion.
-            val dir = retained[report.nameWithoutExtension.substringAfter('_')]
+            val dir = retained[report.jobId]
             if (dir != null) File(dir, REPORTED).createNewFile()
             if (!report.delete()) throw IOException("Cannot prune verification history")
         }
     }
 
-    private fun publish(id: String, text: String, cancellation: VerificationCancellation) {
+    private fun publish(entry: Entry, cancellation: VerificationCancellation) {
+        val (id, text, version) = entry
+        require(validId(id) && (version == null || validId(version)))
         if (!reports.isDirectory && !reports.mkdirs()) throw IOException("Cannot create report directory")
         val last = published().firstOrNull()?.name?.substringBefore('_')?.toLong() ?: 0L
-        val target = File(reports, "${last + 1}_$id.txt")
+        check(last in 0 until Long.MAX_VALUE)
+        val suffix = if (version == null) "" else "_$version"
+        val target = File(reports, "${last + 1}_$id$suffix.txt")
         val part = File(reports, "$id.part")
         try {
             part.outputStream().use { out ->
@@ -99,13 +118,14 @@ internal class VerificationQueue(private val root: File) {
     fun drainDirect(cancellation: VerificationCancellation,
                     direct: CtdbDirectWorkflow,
                     completed: (Entry) -> Unit = {}): Boolean =
-        drainReports(cancellation, direct::report, completed)
+        drainReports(cancellation, direct::reportEntry, completed)
 
     fun drain(cancellation: VerificationCancellation, process: Processor): Boolean =
-        drainReports(cancellation, process) {}
+        drainReports(cancellation, { lease, stop -> Entry(lease.jobId, process(lease, stop)) }) {}
 
     /** Return true for retryable failures only. Never delete an active capture or lease. */
-    private fun drainReports(cancellation: VerificationCancellation, process: Processor,
+    private fun drainReports(cancellation: VerificationCancellation,
+                             process: (VerificationJobStore.Lease, VerificationCancellation) -> Entry,
                              completed: (Entry) -> Unit): Boolean = try {
         var retry = false in store.cleanup(verifyPcm = false, cancellation = cancellation).values
         for (id in pending()) {
@@ -119,11 +139,12 @@ internal class VerificationQueue(private val root: File) {
                 }
                 lease.use {
                     cancellation.checkActive()
-                    val text = process(it, cancellation)
+                    val entry = process(it, cancellation)
+                    check(entry.id == id)
                     cancellation.checkActive()
                     // A job that expires during processing still deserves its completed report.
-                    publish(id, text, cancellation)
-                    completed(Entry(id, text))
+                    publish(entry, cancellation)
+                    completed(entry)
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled

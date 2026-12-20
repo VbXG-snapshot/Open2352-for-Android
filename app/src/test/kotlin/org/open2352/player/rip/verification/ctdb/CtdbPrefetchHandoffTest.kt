@@ -32,7 +32,7 @@ class CtdbPrefetchHandoffTest {
     private var network = inline
     private val repository by lazy { CtdbLookupRepository(client, network, handoffMillis = handoffMillis) }
     private val owner by lazy { CtdbDirectConsent({ temp.root }, true, true, repository, inline, { true }) }
-    private val draft = CtdbDirectChoice.confirmed(CtdbLocalChoices(true, false, true))
+    private val draft = fixtureChoice(CtdbLocalChoices(true, true))
     private val grant by lazy { owner.commit(draft)!! }
     private val events by lazy { CtdbPrefetch(owner) {} }
     private val store get() = VerificationJobStore(temp.root)
@@ -61,6 +61,28 @@ class CtdbPrefetchHandoffTest {
     private fun verify(id: String): CtdbVerdict? {
         store.acquire(id)!!.use { workflow.report(it) { false } }
         return workflow.read(id)
+    }
+
+    @Test fun approvedMirrorHandoffIsOneShotEvenWhenAnotherCaptureUsesTheSameToc() {
+        val mirror = mirrorOwner(temp.root, handoffMillis = 60_000) { url ->
+            assertEquals(mirrorUrl, url.toString())
+            val version = if (++sends == 1) "first" else "later"
+            OfflineHttps(url, bytes = xml.toByteArray(), headers = mirrorHeaders +
+                ("X-Open2352-Snapshot" to version) + ("Cache-Control" to "no-store"))
+        }
+        val choice = mirror.commit(mirrorDraft())!!
+        val media = CtdbPrefetch(mirror) {}
+        media.media(toc, 7)
+        val handoff = media.capture(choice)!!
+        val a = capture(handoff)
+        val b = capture(handoff)
+        media.media(null, null)
+        val compare = CtdbDirectWorkflow(mirror)
+        fun read(job: String) = store.acquire(job)!!.use { compare.report(it) { false } }
+        assertTrue(read(a).contains("数据版本 first"))
+        assertEquals(1, sends)
+        assertTrue(read(b).contains("数据版本 later"))
+        assertEquals(2, sends)
     }
 
     @Test fun completedUncachedPrefetchFeedsTheBoundCaptureAfterUiDetach() {

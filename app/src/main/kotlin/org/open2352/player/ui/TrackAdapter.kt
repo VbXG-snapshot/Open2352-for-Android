@@ -13,6 +13,7 @@ import android.widget.FrameLayout
 import android.widget.ImageView
 import android.widget.TextView
 import org.open2352.player.R
+import org.open2352.player.ui.appearance.setCheckedFill
 import java.util.Locale
 
 /** Track row adapter; ripping reveals selection and progress slots. */
@@ -41,8 +42,8 @@ open class TrackAdapter(ctx: Context, private val rows: List<Row?>?, private val
     private var revealAnimator: ValueAnimator? = null
     private var playing = false
     private var currentIndex = -1
-    private var playColor = ctx.resources.getColor(R.color.c_play_default)
-    private var checkInk = ctx.resources.getColor(R.color.c_check_ink_default)
+    private var playColor = ThemeUtils.themeColor(ctx, android.R.attr.colorAccent)
+    private var checkInk = CoverColor.inkFor(playColor)
     private var editsEnabled = true
     open fun setPlaying(playing: Boolean) { this.playing = playing }
     open fun setPlayColors(play: Int, ink: Int) {
@@ -130,9 +131,7 @@ open class TrackAdapter(ctx: Context, private val rows: List<Row?>?, private val
             }
         }
         edit.contentDescription = v.context.getString(R.string.desc_edit_track_fmt, position + 1, row.title.orEmpty())
-        box.setBackgroundResource(if (row.pick) R.drawable.box_checked else R.drawable.box_outline)
-        val boxBg = box.background
-        if (row.pick && boxBg != null) boxBg.mutate().setTint(playColor)
+        if (row.pick) box.setCheckedFill(playColor) else box.setBackgroundResource(R.drawable.box_outline)
         check.visibility = if (row.pick) View.VISIBLE else View.GONE
         check.setColorFilter(checkInk)
         barWrap.visibility = if (ripReveal > 0f) View.VISIBLE else View.GONE

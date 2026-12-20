@@ -67,11 +67,11 @@ open class RipEngine(drive: Drive?, toc: Toc?, private val meta: AlbumMeta?, out
         ctdbHandoff = handoff
     }
 
-    fun setVerificationCapture(store: org.open2352.player.rip.verification.VerificationJobStore, generation: Long,
-                               accurateRip: Boolean = true, ctdb: Boolean = true, offsetFrames: Int? = null) {
+    fun setVerificationCapture(store: org.open2352.player.rip.verification.VerificationJobStore, generation: Long) {
         check(!running)
-        verificationStore = if (accurateRip || ctdb) store else null
-        verificationOptions = "generation=$generation;ar=$accurateRip;ctdb=$ctdb;offset=${offsetFrames ?: "unknown"}"
+        verificationStore = store
+        // Preserve the v1 field set; a CTDB match offset is not a drive calibration.
+        verificationOptions = "generation=$generation;ar=false;ctdb=true;offset=unknown"
     }
     private var secureReaderFactory: ((Int, Int) -> org.open2352.player.rip.secure.SecureTrackReader)? = null
     @Volatile private var activeSecureReader: org.open2352.player.rip.secure.SecureTrackReader? = null

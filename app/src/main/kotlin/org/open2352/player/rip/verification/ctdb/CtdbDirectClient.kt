@@ -6,7 +6,7 @@ import java.net.URI
 import java.util.zip.GZIPInputStream
 import org.open2352.player.rip.secure.VerificationDiscLayout
 
-/** Worker-only v3 lookup. No upload, credentials, parity fetch or automatic fallback. */
+/** Worker-only XML lookup. The mirror envelope never applies to offline v3 fixtures. */
 internal class CtdbDirectClient(internal val transport: CtdbDirectTransport = CtdbDirectTransport.production) {
     internal fun endpoint(layout: VerificationDiscLayout): URI = transport.lookupEndpoint(layout)
 
@@ -18,6 +18,7 @@ internal class CtdbDirectClient(internal val transport: CtdbDirectTransport = Ct
     internal fun query(layout: VerificationDiscLayout, access: CtdbDirectAccess): Response {
         transport.authorize(access)
         return transport.lookup(layout, access) { connection, code, check ->
+            val snapshot = transport.mirror?.snapshot(connection, code)
             ctdbRequire(code == 200 && connection.singleHeader("Content-Range") == null)
             val encoding = connection.singleHeader("Content-Encoding")?.lowercase() ?: "identity"
             ctdbRequire(encoding == "identity" || encoding == "gzip")
@@ -42,7 +43,7 @@ internal class CtdbDirectClient(internal val transport: CtdbDirectTransport = Ct
                     ctdbRequire(length == null || wire.count == length)
                     text.toString().removePrefix("\uFEFF")
                 }
-                Response(parseCtdbDirectXml(xml, layout), ttl)
+                Response(parseCtdbDirectXml(xml, layout, snapshot), ttl)
             }
         }
     }

@@ -16,10 +16,44 @@ internal fun directRecord(id: Long = 1, confidence: Int = 68, extra: String = ""
     """<entry id="$id" crc32="e4271471" confidence="$confidence" toc="0:300:601" $extra/>"""
 internal const val directEvidence = """stride="5880" npar="8" syndrome="AAECAwQFBgcICQoLDA0ODw==" hasparity="/parity/1.bin" trackcrcs="01234567 ffffffff""""
 
+internal fun directXmlWithPlaceholder(): String {
+    val first = directRecord(extra = """stride="5880" npar="16" syndrome="AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8=" hasparity="http://example.invalid/parity/1.bin" trackcrcs="01234567 ffffffff"""")
+    val second = directRecord(2, 8, directEvidence)
+    return """<ctdb xmlns="http://db.cuetools.net/ns/mmd-1.0#" xmlns:ext="http://db.cuetools.net/ns/ext-1.0#">$first$second<metadata /></ctdb>"""
+}
+
 class CtdbXmlTest {
     private fun parse(body: String) = parseCtdbDirectXml(directXml(body), directDisc)
     private fun invalid(xml: String, kind: CtdbDirectException.Kind = CtdbDirectException.Kind.PROTOCOL) {
         assertEquals(kind, assertThrows(CtdbDirectException::class.java) { parseCtdbDirectXml(xml, directDisc) }.kind)
+    }
+
+    @Test fun directTrailingEmptyMetadataPreservesBothRecords() {
+        val result = parseCtdbDirectXml(directXmlWithPlaceholder(), directDisc)
+        assertEquals(76L, result.totalConfidence)
+        assertEquals(listOf(1L, 2L), result.entries.map { it.recordId })
+        assertEquals(listOf(5880, 5880), result.entries.map { it.xmlStride })
+        assertEquals(listOf(16, 8), result.entries.map { it.npar })
+        assertEquals(listOf(32, 16), result.entries.map { it.locator?.size })
+    }
+
+    @Test fun directMetadataAloneMeansNoRecords() {
+        for (body in listOf("<metadata />", "<metadata> \n</metadata>")) {
+            val result = parse(body)
+            assertTrue(result.entries.isEmpty())
+            assertEquals(0L, result.totalConfidence)
+        }
+    }
+
+    @Test fun directMetadataMustBeEmptyUniqueAndLastInTheCtdbNamespace() {
+        val record = directRecord()
+        for (bad in listOf("<metadata xmlns=\"\"/>", "<metadata xmlns=\"urn:other\"/>",
+            "<metadata id=\"1\"/>", "<metadata xmlns:x=\"urn:other\" x:id=\"1\"/>",
+            "<metadata> text </metadata>", "<metadata><title/></metadata>",
+            "<metadata><metadata/></metadata>", "<metadata/><metadata/>", "<metadata/>$record")) {
+            invalid(directXml(record + bad))
+        }
+        invalid(directXml(record.replace("/>", "><metadata/></entry>")))
     }
 
     @Test fun identicalRepeatIsCountedOnceButDifferentIdsNeverBorrowEvidence() {

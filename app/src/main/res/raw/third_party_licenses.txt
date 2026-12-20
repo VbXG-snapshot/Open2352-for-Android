@@ -1,3 +1,7 @@
+CTDB INTEROPERABILITY NOTICE
+
+Open2352 supports local comparison and recovery using user-provided CUETools Database (CTDB) data. No CUETools binaries, database or recovery files are distributed with the app. The project license grants no rights to third-party data or services.
+
 THIRD-PARTY FONT NOTICES
 
 These fonts retain their respective licenses. The project's Apache-2.0 license does not replace the licenses of third-party fonts.

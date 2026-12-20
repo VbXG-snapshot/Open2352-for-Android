@@ -70,9 +70,9 @@ class ExternalVerificationIntegrationTest {
             CtdbLookupRepository(offlineClient { error("No network") }, {}), { it.run() }, { true }) else null
         if (capture) {
             if (broken) { privateRoot.deleteRecursively(); privateRoot.createNewFile() }
-            engine.setVerificationCapture(store, 77L, accurateRip = true, ctdb = direct, offsetFrames = -6)
+            engine.setVerificationCapture(store, 77L)
             if (consent != null) {
-                val choice = consent.commit(CtdbDirectChoice.confirmed(CtdbLocalChoices(true, true, true)))!!
+                val choice = consent.commit(fixtureChoice(CtdbLocalChoices(true, true)))!!
                 val prefetch = CtdbPrefetch(consent) { fail() }
                 prefetch.media(toc, 77L)
                 engine.setCtdbHandoff(prefetch.capture(choice))
@@ -107,10 +107,11 @@ class ExternalVerificationIntegrationTest {
                     assertTrue(lease.tracks.single().output.endsWith(".wav", ignoreCase = true))
                     assertTrue(lease.metadata.contains("generation=77"))
                     val report = org.open2352.player.rip.verification.LocalVerification.report(lease) { false }
-                    assertTrue(report, report.contains("偏移 -6 帧"))
-                    assertEquals(direct, report.contains("CTDB"))
+                    assertTrue(lease.metadata, lease.metadata.contains(";ar=false;ctdb=true;offset=unknown;"))
+                    assertFalse(report, report.contains("AccurateRip") || report.contains("V1="))
+                    assertTrue(report, report.contains("CTDB"))
                     if (consent != null) {
-                        assertEquals("v=1;generation=77;ar=true;ctdb=true;offset=-6;mode=SafeLocalConsistency;" +
+                        assertEquals("v=1;generation=77;ar=false;ctdb=true;offset=unknown;mode=SafeLocalConsistency;" +
                             "policy=AllowLocalConsistency;source=original;failed=0;layout=1:16:0|170:16:16", lease.metadata)
                         assertNotNull(consent.accessFor(lease))
                         consent.commit(null)

@@ -115,7 +115,9 @@ class OfflineCtdbEvidenceTest {
         for (extra in listOf("id=\"72\"", "trackcrcs=\"${(crc xor 1).hex()}\"")) {
             val candidate = Ctdb.parseResponse(manual(extra), disc)!!.single()
             val request = RepairCopyRequest(disc, mapOf(1 to file), setOf(1), candidate, true, true, wav)
-            assertNotNull(extra, publisher.publish(request, gate).failure)
+            store.acquire(silentJob())!!.use { lease ->
+                assertNotNull(extra, publisher.publish(request, gate, lease).failure)
+            }
         }
         assertEquals(0, allocations)
     }

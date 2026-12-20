@@ -35,15 +35,17 @@ class ScreenAppearance(
     private val play: PlayPauseButton
 ) {
     val placeholders = PlaceholderCovers()
-    val controls = AccentColors(ThemeUtils.themeColor(context, android.R.attr.colorAccent),
-        ThemeUtils.themeColor(context, R.attr.cBg))
-    var colors = defaultColors()
-        private set
-
-    private fun defaultColors(): AccentColors = AccentColors(
-        context.resources.getColor(R.color.c_play_default),
-        context.resources.getColor(R.color.c_play_ink_default)
+    private val palette = CoverColor.Palette(
+        light = light,
+        background = ThemeUtils.themeColor(context, R.attr.cBg),
+        card = ThemeUtils.themeColor(context, R.attr.cSurface2),
+        // Material's dialog background uses colorBackground from the alert theme, including on API 21.
+        dialog = ThemeUtils.themeColor(android.app.AlertDialog.Builder(context).context, android.R.attr.colorBackground),
+        track = ThemeUtils.themeColor(context, R.attr.cBorder),
+        fallback = ThemeUtils.themeColor(context, android.R.attr.colorAccent)
     )
+    var colors = palette.colorsFor(null)
+        private set
 
     fun paintThemeIcon(icon: ImageView, mode: String?) {
         val iconResource = if (mode!!.equals(ThemeUtils.MODE_LIGHT)) {
@@ -54,10 +56,6 @@ class ScreenAppearance(
             R.drawable.ic_theme_auto
         }
         icon.setImageResource(iconResource)
-    }
-
-    fun paintPlayIconColor() {
-        play.setIconColor(if (light) 0xFFFFFFFF.toInt() else 0xFF000000.toInt())
     }
 
     fun applyLightShadows() {
@@ -130,8 +128,7 @@ class ScreenAppearance(
     }
 
     fun applyCoverColor(bitmap: Bitmap?): AccentColors {
-        val picked = if (bitmap != null) CoverColor.pick(bitmap) else null
-        colors = if (picked != null) AccentColors(picked.play, picked.ink) else defaultColors()
+        colors = palette.colorsFor(bitmap)
         play.setPlayColors(colors.accent, colors.ink)
         return colors
     }

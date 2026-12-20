@@ -11,6 +11,8 @@ import org.open2352.player.meta.AlbumMeta
 import org.open2352.player.scsi.Toc
 import org.open2352.player.ui.*
 import org.open2352.player.ui.appearance.ScreenAppearance
+import org.open2352.player.ui.appearance.setButtonAccent
+import org.open2352.player.ui.appearance.setCheckedFill
 import org.open2352.player.ui.overlay.CardHost
 
 /**
@@ -100,6 +102,13 @@ class PlaybackScreen(
     private var positionUnverified = false
     private var ordinaryBy: CharSequence = nowBy.text
     private var displayedToc: Toc? = null
+    // Never replace a dialog owner's dismiss/cancel callbacks or retain dismissed windows.
+    private val dialogs = java.util.WeakHashMap<android.app.AlertDialog, Unit>()
+
+    internal fun dialogShown(dialog: android.app.AlertDialog) {
+        dialogs[dialog] = Unit
+        dialog.setButtonAccent(appearance.colors.accent)
+    }
 
     private fun renderBy(value: CharSequence) {
         ordinaryBy = value
@@ -288,16 +297,17 @@ class PlaybackScreen(
     }
 
     fun syncAccentColors() {
-        val colors = appearance.controls
+        val colors = appearance.colors
         seekBar.setFillColor(colors.accent)
         adapter.setPlayColors(colors.accent, colors.ink)
         // Rip selection appearance is rendered from a fresh snapshot supplied by the composer.
         accentChanged(colors.accent)
+        for (dialog in dialogs.keys) dialog.setButtonAccent(colors.accent)
         adapter.notifyDataSetChanged()
     }
 
     fun refreshSelectionAccent(display: RenderData) {
-        if (display.ripMode) ripIcon.setColorFilter(appearance.controls.accent)
+        if (display.ripMode) ripIcon.setColorFilter(appearance.colors.accent)
         syncPickAll(display.pickedCount)
     }
 
@@ -371,7 +381,7 @@ class PlaybackScreen(
         btnPlay.setRipMode(true)
         btnPlay.setRipping(false)
         animatePickAll(true)
-        ripIcon.setColorFilter(appearance.controls.accent)
+        ripIcon.setColorFilter(appearance.colors.accent)
         syncPickAll(display.pickedCount)
         adapter.notifyDataSetChanged()
     }
@@ -382,12 +392,14 @@ class PlaybackScreen(
         adapter.setCurrentIndex(-1)
         btnPlay.setRipModeImmediately(true)
         btnPlay.setRipping(false)
+        // A delayed bind first rendered empty rows. Replay the restored picks, not progress.
+        btnPlay.setHold(!display.ripping && display.pickedCount == 0)
         pickAll.isEnabled = true
         pickAll.importantForAccessibility = View.IMPORTANT_FOR_ACCESSIBILITY_YES
         val layout = pickAll.layoutParams
         layout.width = ThemeUtils.dp(context, 16f)
         pickAll.layoutParams = layout
-        ripIcon.setColorFilter(appearance.controls.accent)
+        ripIcon.setColorFilter(appearance.colors.accent)
         syncPickAll(display.pickedCount)
         adapter.notifyDataSetChanged()
     }
@@ -396,7 +408,7 @@ class PlaybackScreen(
         adapter.setRipMode(false)
         btnPlay.setRipMode(false)
         animatePickAll(false)
-        ripIcon.setColorFilter(ThemeUtils.themeColor(context, R.attr.cFg))
+        ripIcon.clearColorFilter()
         val index = currentTrackIndex()
         if (index != null) adapter.setCurrentIndex(index)
         adapter.notifyDataSetChanged()
@@ -408,6 +420,7 @@ class PlaybackScreen(
         btnPlay.setRipMode(false)
         btnPlay.setRipping(false)
         animatePickAll(false)
+        ripIcon.clearColorFilter()
     }
 
     fun selectionChanged(display: RenderData) {
@@ -462,10 +475,9 @@ class PlaybackScreen(
                 info.isChecked = all
             }
         }
-        val colors = appearance.controls
+        val colors = appearance.colors
         if (all || some) {
-            pickAllBox.setBackgroundResource(R.drawable.box_checked)
-            pickAllBox.background?.mutate()?.setTint(colors.accent)
+            pickAllBox.setCheckedFill(colors.accent)
             pickAllCheck.visibility = if (all) View.VISIBLE else View.GONE
             pickAllCheck.setColorFilter(colors.ink)
             pickAllDash.visibility = if (some) View.VISIBLE else View.GONE

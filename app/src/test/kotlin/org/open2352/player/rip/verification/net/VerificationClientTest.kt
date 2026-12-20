@@ -16,7 +16,7 @@ class VerificationClientTest {
     private val origin = "https://mock.invalid"
     private val token = "a".repeat(32)
     private val layout = VerificationDiscLayout(List(3) { VerificationTrack(it+1, it*300, (it+1)*300, true) }, 900)
-    private val lookup = Lookup("job", ACCURATE_RIP, layout)
+    private val lookup = Lookup("job", CTDB, layout)
     private val bytes = "abcdefgh".toByteArray()
     private fun hash(data: ByteArray) = MessageDigest.getInstance("SHA-256").digest(data).joinToString("") { "%02x".format(it) }
     private fun hash(text: String) = hash(text.toByteArray())
@@ -31,6 +31,19 @@ class VerificationClientTest {
     private fun consent(job: Operation) = Consent.confirm(job, origin, 200)
     private fun session(status: String, offset: Long, sessionId: String = id) =
         """{"version":1,"id":"$sessionId","status":"$status","offset":$offset,"expiresAt":500}"""
+
+    @Test fun retiredAndUnknownDatabaseCannotConstructRequestsOrBeAcceptedAsCtdb() {
+        val op = Lookup("job", CTDB, layout)
+        for (name in listOf("ACCURATE_RIP", "UNKNOWN", "ctdb")) {
+            assertThrows(IllegalArgumentException::class.java) {
+                Lookup("job", org.open2352.player.rip.verification.VerificationDatabase.valueOf(name), layout)
+            }
+            assertThrows(LookupProtocolException::class.java) {
+                mock { """{"version":1,"database":"$name","status":"NO_REFERENCE","records":[]}""" }
+                    .lookup(op, consent(op))
+            }
+        }
+    }
 
     @Test fun productionNeverRequestsTokenOrPcm() {
         val client = VerificationClient.https(origin) { error("credential read") }
@@ -60,14 +73,18 @@ class VerificationClientTest {
     }
 
     @Test fun lookupUsesCanonicalDiscAndValidatesReferences() {
-        val response = """{"version":1,"database":"ACCURATE_RIP","status":"OK","records":[{"track":1,"checksum":"01234567","version":2,"confidence":3,"offset":-4}]}"""
+        val response = """{"version":1,"database":"CTDB","status":"OK","records":[{"track":0,"checksum":"f1234567","version":1,"confidence":3,"offset":-4}]}"""
         val client = mock {
             assertEquals("/v1/lookup", it.path)
-            assertTrue(it.body.decodeToString().contains("003-00000708-00001771-09000c03"))
+            val expectedId = org.open2352.player.rip.verification.ctdb.Ctdb.tocId(layout)
+            assertEquals("""{"version":1,"database":"CTDB","discId":"$expectedId","toc":[0, 300, 600, 900]}""", it.body.decodeToString())
             response
         }
-        assertEquals(-4, client.lookup(lookup, consent(lookup)).records.single().offset)
-        for (bad in listOf(response.replace("RIP", "OTHER"), response.replace("track\":1", "track\":0"),
+        val record = client.lookup(lookup, consent(lookup)).records.single()
+        assertEquals(-4, record.offset)
+        assertEquals(0xf1234567L, record.checksum)
+        for (bad in listOf(response.replace("CTDB", "OTHER"), response.replace("track\":0", "track\":1"),
+            response.replace("version\":1,\"confidence", "version\":2,\"confidence"),
             response + "x", "x".repeat(131073), response.replace("OK", "NOT_AUTHORIZED"))) {
             assertThrows(IOException::class.java) { mock { bad }.lookup(lookup, consent(lookup)) }
         }
@@ -160,7 +177,7 @@ class VerificationClientTest {
         assertEquals(SubmissionState.UNCERTAIN, restored.states()[key])
         assertEquals(SubmissionState.UNCERTAIN, restored.enqueue(submission, mock { error("unexpected") }, consent(submission)))
         assertEquals(SubmissionState.UNCERTAIN, restored.send(key, mock { error("retry") }, consent(submission)))
-        assertNull(restored.prepare("job", ACCURATE_RIP))
+        assertNull(restored.prepare("job", CTDB))
     }
 
     @Test fun pendingRestoresRequiresConsentAndAcceptsOnlyServerDenial() {
@@ -168,7 +185,7 @@ class VerificationClientTest {
         val queue = SubmissionQueue(folder.root)
         val key = submission.key
         val client = mock {
-            val requestId = hash(hash(token) + ":ACCURATE_RIP:" + key)
+            val requestId = hash(hash(token) + ":CTDB:" + key)
             """{"version":1,"status":"NOT_AUTHORIZED","requestId":"$requestId"}"""
         }
         assertThrows(SecurityException::class.java) { queue.send(key, client, consent(upload)) }
@@ -176,7 +193,7 @@ class VerificationClientTest {
         assertEquals(SubmissionState.NOT_AUTHORIZED, queue.send(key, client, consent(submission)))
         val restored = SubmissionQueue(folder.root)
         assertEquals(SubmissionState.NOT_AUTHORIZED, restored.states()[key])
-        assertEquals(hash(hash(token) + ":ACCURATE_RIP:" + key), restored.receipt(key)?.requestId)
+        assertEquals(hash(hash(token) + ":CTDB:" + key), restored.receipt(key)?.requestId)
         assertEquals(SubmissionState.NOT_AUTHORIZED, restored.send(key, mock { error("duplicate") }, consent(submission)))
     }
 
@@ -277,7 +294,7 @@ class VerificationClientTest {
             unavailable.lookup(lookup, consent(lookup))
         }.httpCode)
         assertThrows(LookupProtocolException::class.java) {
-            mock { """{"version":1,"database":"ACCURATE_RIP","status":"NETWORK_ERROR","records":[]}""" }
+            mock { """{"version":1,"database":"CTDB","status":"NETWORK_ERROR","records":[]}""" }
                 .lookup(lookup, consent(lookup))
         }
     }
