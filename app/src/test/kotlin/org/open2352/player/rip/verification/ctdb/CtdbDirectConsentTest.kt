@@ -85,7 +85,9 @@ class CtdbDirectConsentTest {
             file.writeDirectRecord(values.toMutableList().apply { this[2] = "1".repeat(64) }.joinToString(";"))
         }
         assertNull(consent().restore())
-        val unconfigured = CtdbDirectConsent({ root }, true, true, CtdbLookupRepository(), Executor { it.run() })
+        val unconfigured = CtdbDirectConsent({ root }, true, true,
+            unconfiguredRepository(),
+            Executor { it.run() })
         assertFalse(unconfigured.enabled)
         assertNull(unconfigured.commit(fixtureChoice(previous)))
         assertNull(unconfigured.access())
@@ -124,7 +126,7 @@ class CtdbDirectConsentTest {
     }
 
     @Test fun lookupOnlyPermitsExplicitConsentIndependentlyOfDownload() {
-        assertEquals(CtdbDirectPolicy.directLookupAllowed, CtdbDirectConsent.available)
+        assertEquals(CtdbLookupRepository().service != null, CtdbDirectConsent.available)
         for (lookup in listOf(false, true)) for (download in listOf(false, true)) {
             val owner = consent(lookup, download)
             val mode = "lookup=$lookup, download=$download"

@@ -29,7 +29,7 @@ class CtdbDirectRevocationTest {
         CtdbDirectConsent({ dir.root }, true, true, repository, io, trust)
 
     @Test fun offInAnUnconfiguredOrDisabledBuildInvalidatesBothRecordsAcrossRestarts() {
-        for (disabled in listOf(CtdbLookupRepository(), repository)) {
+        for (disabled in listOf(unconfiguredRepository(), repository)) {
             val grant = owner().commit(draft)!!
             val offline = CtdbDirectConsent({ dir.root }, disabled !== repository, true, disabled, inline,
                 revokeIo = Executor { work.add(it) })

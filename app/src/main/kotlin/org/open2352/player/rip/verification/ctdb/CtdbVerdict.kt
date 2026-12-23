@@ -60,13 +60,16 @@ internal data class CtdbVerdict(
         // Re-evaluate the stored profile, not just the old verdict: earlier snapshots
         // could attach another record's CRC hit to an unverified window.
         val comparable = records.filter { it.reference.entry.checksumSupported }
-        val mirror = service?.takeIf { it.protocol == CtdbMirror.PROTOCOL }
-        val complete = comparable.size == records.size && status in listOf(Status.MATCHED, Status.MISMATCHED) &&
+        val mirror = service?.takeIf { it.readOnlyMirror }
+        val test = mirror?.testService == true
+        val complete = !test && comparable.size == records.size && status in listOf(Status.MATCHED, Status.MISMATCHED) &&
             (mirror == null && snapshot == null || snapshot?.complete == true)
         val profileLines = mutableSetOf<String>()
         if (mirror != null) {
-            appendLine("CTDB 自建镜像：${mirror.origin.host} · 运营方：${mirror.operator} · 协议 ${mirror.protocol}")
+            appendLine("CTDB 自建镜像：${mirror.origin.rawAuthority} · 运营方：${mirror.operator} · 协议 ${mirror.protocol}")
+            if (test) appendLine("局域网明文测试，未经身份验证，仅供参考")
             if (snapshot == null) appendLine("数据版本与完整性未知")
+            else if (test) appendLine("数据版本 ${snapshot.version} · 覆盖范围未确认")
             else appendLine("数据版本 ${snapshot.version} · " + if (snapshot.complete) "镜像完整" else "镜像不完整或结果已过滤")
         }
         append("CTDB：")
@@ -77,6 +80,8 @@ internal data class CtdbVerdict(
             status == Status.NOT_LISTED -> if (mirror == null) "未收录" else "本镜像无对应参考"
             status == Status.MATCHED && comparable.any { it.matchCount > 0 } ->
                 if (mirror != null) "整盘 CRC 与镜像记录匹配 · 原始抓轨未修复" else "整盘校验通过 · 原始抓轨未修复"
+            test && status == Status.PARTIAL_REFERENCE && records.isEmpty() -> "本镜像暂无对应参考，无法判断完整结果"
+            test && status == Status.PARTIAL_REFERENCE -> "本次返回的记录中未找到匹配，无法判断完整结果"
             status == Status.PARTIAL_REFERENCE && records.isEmpty() -> "本次返回无参考，无法判断完整结果"
             status == Status.PARTIAL_REFERENCE -> "仅所返回的可比记录不匹配，无法判断完整结果"
             !complete -> "可比对的记录均不匹配，其他记录未比对"

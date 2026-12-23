@@ -1,0 +1,79 @@
+import java.nio.file.Files
+
+plugins {
+    id 'org.jetbrains.kotlin.jvm'
+    id 'application'
+}
+
+// server/build/state holds live data, not Gradle output.
+def serverBuildDir = rootProject.layout.projectDirectory.dir('build/server')
+layout.buildDirectory.set(serverBuildDir)
+
+tasks.named('clean', Delete) {
+    doFirst {
+        def targets = targetFiles.files.collect { it.canonicalFile } as Set
+        if (targets != Collections.singleton(serverBuildDir.asFile.canonicalFile)) {
+            throw new GradleException("Refusing to clean unexpected server paths: $targets")
+        }
+    }
+}
+
+kotlin {
+    jvmToolchain(21)
+}
+
+application {
+    mainClass = 'Server'
+}
+
+def serverLauncher = javaToolchains.launcherFor(java.toolchain)
+tasks.withType(JavaExec).configureEach {
+    javaLauncher.set(serverLauncher)
+}
+
+tasks.named('run', JavaExec) {
+    workingDir = rootProject.projectDir
+}
+
+def loopbackFixtureJar = tasks.register('loopbackFixtureJar', Jar) {
+    dependsOn tasks.named('testClasses')
+    archiveClassifier.set('loopback-fixture')
+    from(sourceSets.test.output) {
+        include 'LoopbackFixture*.class'
+    }
+}
+
+// Keep the fixture off the application classpath and out of installDist.
+tasks.register('prepareLoopback', Sync) {
+    group = 'verification'
+    description = 'Prepare the standalone classpath for the Android loopback contract test.'
+    // Extra JARs in the destination alone do not invalidate Gradle's up-to-date check.
+    outputs.upToDateWhen { false }
+    into layout.buildDirectory.dir('loopback')
+    from loopbackFixtureJar
+    from tasks.named('jar', Jar)
+    from configurations.runtimeClasspath
+}
+
+// Each main-based suite closes its shared client, so run them in separate JVMs.
+def suites = [serverTest: 'ServerTest', serverRepairTest: 'ServerRepairTest'].collect { taskName, entryPoint ->
+    tasks.register(taskName, JavaExec) {
+        group = 'verification'
+        dependsOn tasks.named('testClasses')
+        classpath = sourceSets.test.runtimeClasspath
+        mainClass = entryPoint
+        workingDir = layout.buildDirectory.dir("test-work/$taskName").get().asFile
+        doFirst {
+            Files.createDirectories(workingDir.toPath().resolve('server/build'))
+        }
+    }
+}
+
+tasks.named('test', Test) {
+    enabled = false // No JUnit tests; run the main-based suites instead.
+    dependsOn suites
+}
+
+tasks.named('check') {
+    dependsOn suites
+}

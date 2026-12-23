@@ -28,6 +28,15 @@ android {
     }
     packaging { jniLibs { useLegacyPackaging = false } }
     buildFeatures { buildConfig = true }
+    buildTypes {
+        debug {
+            // Build-time selection only. Empty selects the normal, currently unconfigured HTTPS policy.
+            def lan = 'http://192.168.31.241:23520'
+            def base = providers.gradleProperty('open2352CtdbBaseUrl').orElse(lan).get()
+            if (base != lan && base != '') throw new GradleException('Unreviewed Debug CTDB origin')
+            buildConfigField 'String', 'CTDB_BASE_URL', '"' + base + '"'
+        }
+    }
 
     compileOptions {
         sourceCompatibility JavaVersion.VERSION_1_8
@@ -100,6 +109,7 @@ configurations {
             includeTestsMatching '*CtdbDirectConsentTest*'
             includeTestsMatching '*CtdbDirectSettingsCommitTest*'
             includeTestsMatching '*CtdbDirectLifecycleTest*'
+            if (variant == 'Debug') includeTestsMatching '*CtdbLanLifecycleTest*'
             includeTestsMatching '*CtdbRecoveryDownloadTest.legacy*'
             includeTestsMatching '*RepairCopyPublisherTest.legacy*'
             includeTestsMatching '*RestartPublicationIntegrityTest.completedTrackMustStillExistAndMatchBeforePublishingTheRemainder*'

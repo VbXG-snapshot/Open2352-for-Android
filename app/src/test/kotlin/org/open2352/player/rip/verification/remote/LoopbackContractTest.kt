@@ -23,17 +23,22 @@ import java.net.http.HttpResponse
 import java.time.Duration
 import java.util.concurrent.FutureTask
 import java.util.concurrent.TimeUnit
+import java.util.jar.JarFile
 import java.util.zip.CRC32
 
-/** Run explicitly with OPEN2352_LOOPBACK_TEST=1 after compiling the Java service into server/build.
- * No developer credentials, external services or physical disc involved. */
+/**
+ * Run :server:prepareLoopback first, then set OPEN2352_LOOPBACK_TEST=1 and run
+ * :app:testDebugUnitTest --tests '*LoopbackContractTest' --rerun-tasks -x :app:testDebugLegacyUnitTest.
+ * No developer credentials, external services or physical disc involved.
+ */
 @RunWith(RobolectricTestRunner::class)
 @Config(sdk = [28])
 class LoopbackContractTest {
     @get:Rule val temp = TemporaryFolder()
 
-    @Test fun clientAndJavaWorkerRepairRealBytesAfterLostChunkAcknowledgement() {
+    @Test fun clientAndWorkerRepairRealBytesAfterLostChunkAcknowledgement() {
         assumeTrue(System.getenv("OPEN2352_LOOPBACK_TEST") == "1")
+        val classpath = loopbackClasspath()
         val work = FutureTask {
             // Other tests install a JVM-wide URLStreamHandlerFactory. Keep this transport independent.
             HttpClient.newBuilder()
@@ -41,13 +46,31 @@ class LoopbackContractTest {
                 .version(HttpClient.Version.HTTP_1_1)
                 .followRedirects(HttpClient.Redirect.NEVER)
                 .connectTimeout(Duration.ofSeconds(3))
-                .build().use { exercise(it) }
+                .build().use { exercise(it, classpath) }
         }
         Thread(work).start()
         work.get(90, TimeUnit.SECONDS)
     }
 
-    private fun exercise(client: HttpClient) {
+    private fun loopbackClasspath(): String {
+        val directory = File("../build/server/loopback").canonicalFile
+        val jars = directory.listFiles().orEmpty().filter { it.isFile && it.extension == "jar" }.sortedBy { it.name }
+        val missing = mutableSetOf(
+            "LoopbackFixture.class", "Server.class", "DigestWorker.class", "CtdbWorker.class",
+            "kotlin/jvm/internal/Intrinsics.class"
+        )
+        for (file in jars) {
+            try {
+                JarFile(file).use { jar -> missing.removeAll { jar.getJarEntry(it)?.isDirectory == false } }
+            } catch (e: IOException) {
+                throw IOException("Cannot read $file; run :server:prepareLoopback", e)
+            }
+        }
+        check(missing.isEmpty()) { "Missing ${missing.joinToString()} in $directory; run :server:prepareLoopback" }
+        return jars.joinToString(File.pathSeparator) { it.canonicalPath }
+    }
+
+    private fun exercise(client: HttpClient, classpath: String) {
         val sectors = 601
         val clean = ByteArray(sectors * 2352)
         val damaged = clean.copyOf().apply { fill(-1, 300 * 2352, 310 * 2352) }
@@ -92,13 +115,12 @@ class LoopbackContractTest {
         val worker = RemoteRepairWorker.mock(temp.root, origin, token, System::currentTimeMillis, ::exchange)
         val expires = System.currentTimeMillis() + 60000
         val offer = worker.prepare(id, target, sha(clean), expires)
-        val classes = File("../server/build").canonicalFile
         val server = ProcessBuilder(File(System.getProperty("java.home"), "bin/java").path,
-            "-cp", classes.path, "LoopbackFixture", temp.newFolder().path, offer.manifest.manifestSha256,
+            "-cp", classpath, "LoopbackFixture", temp.newFolder().path, offer.manifest.manifestSha256,
             sha(damaged)).apply { environment()["OPEN2352_TEST_TOKEN"] = token }
             .redirectError(ProcessBuilder.Redirect.INHERIT).start()
         try {
-            val line = server.inputStream.bufferedReader().readLine()
+            val line = server.inputStream.bufferedReader().use { it.readLine() }
             port = checkNotNull(line?.toIntOrNull()) { "Server not ready: $line" }
             val lookup = VerificationClient.mock(origin, token, System::currentTimeMillis, ::exchange)
             for (db in VerificationDatabase.entries) {
@@ -130,8 +152,12 @@ class LoopbackContractTest {
             assertTrue(session.download().verified)
             assertEquals(UploadStatus.CANCELLED, session.cancel())
         } finally {
-            server.outputStream.close()
-            if (!server.waitFor(5, TimeUnit.SECONDS)) server.destroyForcibly()
+            try {
+                server.outputStream.close()
+                server.waitFor(5, TimeUnit.SECONDS)
+            } finally {
+                if (server.isAlive) server.destroyForcibly()
+            }
         }
     }
 }

@@ -132,7 +132,13 @@ internal class CtdbVerdictStore(private val root: File) {
         // v1 remains displayable, but has no service identity and cannot authorize a retry.
         val service = if (schema == 2 && readBoolean()) CtdbService(java.net.URI.create(readUTF()), readUTF(), readInt()) else null
         val snapshot = if (schema == 2 && readBoolean()) CtdbSnapshot(readUTF(), readBoolean()) else null
-        require(snapshot == null || service?.protocol == CtdbMirror.PROTOCOL)
+        require(snapshot == null || service?.readOnlyMirror == true)
+        if (service?.testService == true) {
+            require(snapshot?.complete != true && (records.isEmpty() || snapshot != null))
+            require(status != CtdbVerdict.Status.MISMATCHED && status != CtdbVerdict.Status.NOT_LISTED)
+            require(phase == CtdbVerdict.Phase.COMPARED && selected == null && outputs.isEmpty())
+            require(records.none { it.downloadBytes != 0 || it.repairOffset != null })
+        }
         require(available() == 0 && (selected == null) == (format == null))
         CtdbVerdict(id, revision, digest, expiry, size, status, records, failure, phase, selected, format, outputs, details,
             version, service, snapshot)

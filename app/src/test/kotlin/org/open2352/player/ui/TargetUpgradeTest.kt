@@ -74,8 +74,10 @@ class TargetUpgradeTest {
             val owner = org.open2352.player.rip.verification.ctdb.CtdbDirectConsent.shared(app)
             assertEquals(app.noBackupFilesDir.canonicalFile, owner.root().canonicalFile)
             assertNotEquals(app.filesDir.canonicalFile, owner.root().canonicalFile)
-            assertFalse(owner.enabled || owner.downloadEnabled)
-            assertNull(owner.repository.service)
+            assertFalse(owner.downloadEnabled)
+            assertEquals(org.open2352.player.rip.verification.ctdb.CtdbDirectConsent.available, owner.enabled)
+            assertEquals(owner.enabled, owner.repository.service != null)
+            if (!org.open2352.player.BuildConfig.DEBUG) assertFalse(owner.enabled)
             assertNull(owner.restore())
             assertNull(owner.access())
         } finally { shared.set(null, previous) }

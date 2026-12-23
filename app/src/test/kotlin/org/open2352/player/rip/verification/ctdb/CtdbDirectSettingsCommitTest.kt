@@ -233,7 +233,7 @@ class CtdbDirectSettingsCommitTest : MainActivityFixture() {
     @Test fun unconfiguredRipSettingsActuallyClearPriorGrantBeforeAcknowledgingLocalOff() {
         mirrorOwner(root) { error("Old build") }.commit(mirrorDraft())!!
         val offline = CtdbDirectConsent({ if (writable) root else throw IOException() }, true, false,
-            CtdbLookupRepository(), io, revokeIo = io)
+            unconfiguredRepository(), io, revokeIo = io)
         shared.set(null, offline)
         launch(true); bind(); main.idle()
         click(R.id.btn_rip); main.idleFor(500, TimeUnit.MILLISECONDS)

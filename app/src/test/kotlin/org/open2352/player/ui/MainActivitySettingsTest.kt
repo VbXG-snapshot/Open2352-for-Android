@@ -455,13 +455,25 @@ class MainActivitySettingsTest : MainActivityFixture() {
     @Test fun directCtdbIsSeparateAndUnavailableInProduction() {
         launch(true); bind(); openSettings()
         val direct = activity.findViewById<android.widget.CheckBox>(R.id.rip_ctdb_direct)
-        assertFalse(direct.isChecked || direct.isEnabled)
+        assertFalse(direct.isChecked)
+        assertEquals(CtdbDirectConsent.available, direct.isEnabled)
+        if (CtdbDirectConsent.available) {
+            assertEquals(View.VISIBLE, direct.visibility)
+            direct.performClick()
+            val dialog = ShadowAlertDialog.getLatestAlertDialog()
+            val warning = dialog.findViewById<TextView>(android.R.id.message).text.toString()
+            for (notice in listOf("局域网", "明文", "TOC", "不下载恢复数据", "可随时", "运营方"))
+                assertTrue(warning, warning.contains(notice))
+            assertTrue(warning, warning.contains(requireNotNull(CtdbLookupRepository().service).origin.toASCIIString()))
+            dialog.cancel(); settle()
+            assertFalse(direct.isChecked)
+        }
         val local = activity.findViewById<android.widget.CheckBox>(R.id.rip_verification)
         local.performClick()
         assertTrue(local.isChecked)
         click(R.id.rip_apply); settle(); openSettings()
         assertFalse("Local verification must not migrate into online consent", direct.isChecked)
-        assertFalse(direct.isEnabled)
+        assertEquals(CtdbDirectConsent.available, direct.isEnabled)
         assertEquals(0, ripStarts)
     }
 
@@ -733,7 +745,10 @@ class MainActivitySettingsTest : MainActivityFixture() {
         val ids = R.id::class.java.declaredFields.map { it.name }
         assertFalse(ids.any { it in listOf("rip_accuraterip", "rip_drive_offset", "rip_offset_label") })
         assertFalse(activity.findViewById<android.widget.CheckBox>(R.id.rip_verification).isChecked)
-        assertEquals(View.GONE, activity.findViewById<View>(R.id.rip_ctdb_direct).visibility)
+        val direct = activity.findViewById<android.widget.CheckBox>(R.id.rip_ctdb_direct)
+        assertEquals(if (CtdbDirectConsent.available) View.VISIBLE else View.GONE, direct.visibility)
+        assertFalse(direct.isChecked)
+        assertNull(CtdbDirectConsent.shared(activity).access())
         assertEquals(0, ripStarts)
     }
 
@@ -743,7 +758,9 @@ class MainActivitySettingsTest : MainActivityFixture() {
         val enabled = card.findViewById<android.widget.CheckBox>(R.id.rip_verification)
         val ctdb = card.findViewById<android.widget.CheckBox>(R.id.rip_ctdb)
         val privacy = text(R.id.rip_verification_privacy)
-        for (notice in listOf("仅在本地", "未获准", "不上传", "不提交", "自建", "CTDB XML")) assertTrue(privacy.contains(notice))
+        val scope = if (CtdbDirectConsent.available) listOf("默认关闭", "明文", "局域网", "TOC")
+            else listOf("仅在本地", "未获准", "CTDB XML")
+        for (notice in scope + listOf("不上传", "不提交", "自建")) assertTrue(privacy, privacy.contains(notice))
         assertFalse(enabled.isChecked)
         assertTrue(ctdb.isChecked && !ctdb.isEnabled)
         enabled.performClick(); ctdb.performClick()

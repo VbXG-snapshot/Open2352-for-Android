@@ -15,8 +15,10 @@ import org.open2352.player.rip.verification.net.sha
  * Protocol 0 is reserved for explicitly injected legacy fixtures, never a mirror. */
 @ConsistentCopyVisibility
 data class CtdbService internal constructor(val origin: URI, val operator: String, val protocol: Int) {
+    internal val testService = CtdbBuild.isTestService(origin, operator, protocol)
+    internal val readOnlyMirror get() = protocol == CtdbMirror.PROTOCOL || testService
     init {
-        CtdbDirectTls.validate(origin)
+        if (!testService) CtdbDirectTls.validate(origin)
         require(origin.rawQuery == null && origin.rawPath == "/")
         require(operator.isNotBlank() && operator.length <= 96 && operator.none { it.isISOControl() })
     }
@@ -52,17 +54,7 @@ internal class CtdbMirror(host: String, operator: String, val handoffMillis: Lon
 
     // Request.snapshotId is narrower than offline CTDB: check before URI construction.
     private fun target(toc: String): URI? {
-        if (toc.length > 1 + 99 * 7) return null
-        val sectors = toc.split(':', limit = 101)
-        if (sectors.size !in 2..100 || sectors[0] != "0") return null
-        var previous = 0
-        for (i in 1 until sectors.size) {
-            val part = sectors[i]
-            if (part.length !in 1..6 || part[0] == '0' || part.any { it !in '0'..'9' }) return null
-            val lba = part.toInt()
-            if (lba <= previous || lba > 450000) return null
-            previous = lba
-        }
+        if (!canonicalSnapshotToc(toc)) return null
         return service.origin.resolve("v2/ctdb?toc=$toc")
     }
 

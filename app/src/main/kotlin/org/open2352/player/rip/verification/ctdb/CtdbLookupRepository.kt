@@ -19,14 +19,14 @@ import org.open2352.player.rip.verification.ctdb.CtdbDirectException.Kind
 /** Share a repository and an access instance across insertion, settings and rip jobs.
  * Drop the UI subscription on media change, not the job's independent subscription. */
 internal class CtdbLookupRepository(
-    private val client: CtdbDirectClient = CtdbDirectClient(),
+    private val client: CtdbLookupClient = CtdbBuild.client,
     private val executor: Executor = workers,
     // Distinct service permission for one capture to finish processing its own lookup.
-    // No production permission yet. This is never a fallback cache lifetime.
-    private val handoffMillis: Long = client.transport.mirror?.handoffMillis ?: 0
+    // This is never a fallback cache lifetime.
+    private val handoffMillis: Long = client.handoffMillis
 ) {
-    val service get() = client.transport.service?.takeIf { client.transport.lookupAllowed }
-    val readOnly get() = client.transport.mirror != null
+    val service get() = client.service
+    val readOnly get() = client.readOnly
 
     private companion object {
         val workers = ThreadPoolExecutor(2, 2, 30, TimeUnit.SECONDS, ArrayBlockingQueue(8)).apply {
@@ -45,7 +45,7 @@ internal class CtdbLookupRepository(
         fun active(sampledAt: Long? = null): Boolean {
             if (closed || invalid) return false
             try {
-                if (expires != null) observe(sampledAt ?: client.transport.now())
+                if (expires != null) observe(sampledAt ?: client.now())
                 if (!invalid && !eligible()) invalid = true
                 if (expires != null) observe(System.currentTimeMillis())
             } catch (_: Exception) { invalid = true }
@@ -74,11 +74,11 @@ internal class CtdbLookupRepository(
     private val handoffs = linkedSetOf<Handoff>()
     private class Fetched(val records: CtdbDirectLookup, val handoff: Handoff? = null)
     private inner class Handoff(val key: Key, val slot: CtdbPrefetchSlot, val records: CtdbDirectLookup) {
-        private val received = client.transport.now()
+        private val received = client.now()
         private val started = System.nanoTime()
         fun fresh(): Boolean {
             val limit = handoffMillis.coerceAtMost(86_400_000L)
-            return client.transport.now() - received in 0 until limit &&
+            return client.now() - received in 0 until limit &&
                 TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - started) < limit
         }
         var revoked = false // guarded by flights
@@ -116,7 +116,7 @@ internal class CtdbLookupRepository(
         // clock can advance while queued; the capture's wall-clock expiry is also binding.
         val subscriber = Subscriber(eligible, slot, lease?.jobId, lease?.expiresAtMillis, callback)
         val key = try {
-            client.transport.authorize(access)
+            client.authorize(access)
             if (!subscriber.active()) throw CtdbDirectException(Kind.NOT_AUTHORIZED)
             Key(client.endpoint(layout), access)
         } catch (e: CtdbDirectException) {
@@ -177,15 +177,15 @@ internal class CtdbLookupRepository(
 
     private fun fetch(key: Key, flight: Flight, layout: VerificationDiscLayout): Fetched {
         key.access.onRevoke(flight.token::revoke).use {
-            client.transport.authorize(flight.token)
-            val now = client.transport.now()
+            client.authorize(flight.token)
+            val now = client.now()
             synchronized(cache) {
                 cache[key]?.takeIf { it.expires > now }?.let { return Fetched(it.records) }
                 cache.remove(key)
             }
             val response = client.query(layout, flight.token)
             if (response.cacheMillis > 0) {
-                val expires = client.transport.now() + response.cacheMillis
+                val expires = client.now() + response.cacheMillis
                 flight.token.checkActive()
                 synchronized(cache) {
                     if (cache.size >= 4) cache.remove(cache.keys.first())
@@ -193,7 +193,7 @@ internal class CtdbLookupRepository(
                 }
             }
             // Never extend cache freshness or turn a cache hit into a new receipt.
-            if (handoffMillis > 0 && client.transport.cacheMillis == 0L) {
+            if (handoffMillis > 0 && client.cacheMillis == 0L) {
                 val source = flight.listeners.firstOrNull { it.slot != null && it.active() }?.slot
                 if (source?.generation != null && source.generation > 0) {
                     return Fetched(response.records, Handoff(key, source, response.records))

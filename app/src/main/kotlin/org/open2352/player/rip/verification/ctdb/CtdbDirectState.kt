@@ -38,7 +38,7 @@ internal fun File.readDirectRecord(): List<String>? = try {
 
 internal enum class CtdbQueryStatus(val description: String) {
     PENDING("查询中"), FOUND("已找到参考记录，待抓轨后比对"), NOT_LISTED("本镜像无对应参考"),
-    PARTIAL_FOUND("镜像不完整，已找到部分参考，待抓轨后比对"), PARTIAL_EMPTY("镜像不完整，本次无对应参考"),
+    PARTIAL_FOUND("已找到参考，范围未确认，待抓轨后比对"), PARTIAL_EMPTY("本镜像暂无对应参考，范围未确认"),
     FAILED("预查失败，抓轨后将按授权重试"), NETWORK("网络失败"), TLS("TLS 验证失败"),
     RATE_LIMITED("请求受限，请稍后重试"), PROTOCOL("协议错误或记录身份不符"), TOO_LARGE("响应过大"),
     SERVER("服务端错误"), BUSY("查询繁忙"), NOT_AUTHORIZED("查询未获准"), UNSUPPORTED("布局不受支持");

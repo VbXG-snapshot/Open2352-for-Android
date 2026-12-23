@@ -13,3 +13,4 @@ dependencyResolutionManagement {
 }
 rootProject.name = "Open2352"
 include(":app")
+include(":server")

@@ -237,31 +237,35 @@ internal class CtdbDirectTransport private constructor(
 
     @Synchronized private fun throttle(header: String?): Nothing {
         val current = now()
-        val text = header?.trim().orEmpty()
-        val until = if (text.isNotEmpty() && text.all { it in '0'..'9' }) {
-            val seconds = text.toLongOrNull() ?: Long.MAX_VALUE
-            if (seconds > (Long.MAX_VALUE - current) / 1000) Long.MAX_VALUE else current + seconds * 1000
-        } else {
-            val parser = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US).apply {
-                isLenient = false
-                timeZone = TimeZone.getTimeZone("GMT")
-            }
-            val pos = ParsePosition(0)
-            parser.parse(text, pos)?.time?.takeIf { pos.index == text.length } ?: (current + 60000L)
-        }
-        retryAt = maxOf(retryAt, until, current + 1000L)
+        retryAt = maxOf(retryAt, ctdbRetryAt(header, current))
         throw CtdbDirectException(Kind.RATE_LIMITED, retryAt - current)
     }
 }
 
-internal fun HttpsURLConnection.singleHeader(name: String): String? {
+internal fun ctdbRetryAt(header: String?, current: Long): Long {
+    val text = header?.trim().orEmpty()
+    val until = if (text.isNotEmpty() && text.all { it in '0'..'9' }) {
+        val seconds = text.toLongOrNull() ?: Long.MAX_VALUE
+        if (seconds > (Long.MAX_VALUE - current) / 1000) Long.MAX_VALUE else current + seconds * 1000
+    } else {
+        val parser = SimpleDateFormat("EEE, dd MMM yyyy HH:mm:ss 'GMT'", Locale.US).apply {
+            isLenient = false
+            timeZone = TimeZone.getTimeZone("GMT")
+        }
+        val pos = ParsePosition(0)
+        parser.parse(text, pos)?.time?.takeIf { pos.index == text.length } ?: (current + 60000L)
+    }
+    return maxOf(until, current + 1000L)
+}
+
+internal fun java.net.HttpURLConnection.singleHeader(name: String): String? {
     val matches = headerFields.entries.filter { it.key?.equals(name, true) == true }
     if (matches.isEmpty()) return null
     ctdbRequire(matches.size == 1 && matches.single().value.size == 1)
     return matches.single().value.single().trim()
 }
 
-internal fun HttpsURLConnection.declaredLength(max: Int): Int? {
+internal fun java.net.HttpURLConnection.declaredLength(max: Int): Int? {
     val value = singleHeader("Content-Length") ?: return null
     ctdbRequire(singleHeader("Transfer-Encoding") == null && value.isNotEmpty() && value.all { it in '0'..'9' })
     val length = value.toLongOrNull() ?: throw CtdbDirectException(Kind.TOO_LARGE)

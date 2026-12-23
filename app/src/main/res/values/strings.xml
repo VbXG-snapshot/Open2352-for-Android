@@ -112,6 +112,8 @@
     <string name="settings_revoking_ctdb">正在撤销 CTDB 联网授权…</string>
     <string name="settings_ctdb_revoked">已撤销 CTDB 联网授权</string>
     <string name="rip_ctdb_direct_lookup_only">仅查询 CTDB 并在本机比对，不下载恢复数据。</string>
+    <string name="rip_ctdb_lan_warning">局域网明文测试：请只在可信网络使用。光盘布局和响应可能被旁人读取或篡改，结果仅供参考。\n\n</string>
+    <string name="rip_ctdb_lan_permission">需要本地网络权限。允许后请再次点击应用或开始抓轨；也可取消勾选以离线使用。</string>
     <string name="rip_ctdb_direct_download">下载恢复数据仍需逐次确认。</string>
     <string name="rip_ctdb_direct_consent">开启后，当前光盘及以后每次插入的光盘，即使只听歌，也会自动向 Open2352 自建 CTDB 查询服务（%2$s，运营方：%3$s，协议 %4$s）发送光盘布局（TOC）和客户端标识进行查询。服务可见你的 IP。\n\n同时开启本地校验和 CTDB，抓轨时会在本机暂存音频用于校验，占用存储空间。不上传音频、不提交记录。%1$s\n\n应用设置或开始抓轨后生效。可随时在设置中选择「撤销 CTDB 联网授权」，或取消勾选并应用，关闭联网校验并恢复此前的本地选择。</string>
     <string name="rip_ctdb_direct_agree">同意并联动本地校验</string>

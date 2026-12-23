@@ -41,6 +41,22 @@ internal fun directToc(layout: VerificationDiscLayout): String {
     return layout.tracks.joinToString(":", postfix = ":${layout.leadOutLba}") { it.beginLba.toString() }
 }
 
+/** Canonical sector layout supported by the two read-only snapshot protocols. */
+internal fun canonicalSnapshotToc(toc: String): Boolean {
+    if (toc.length > 1 + 99 * 7) return false
+    val sectors = toc.split(':', limit = 101)
+    if (sectors.size !in 2..100 || sectors[0] != "0") return false
+    var previous = 0
+    for (i in 1 until sectors.size) {
+        val part = sectors[i]
+        if (part.length !in 1..6 || part[0] == '0' || part.any { it !in '0'..'9' }) return false
+        val lba = part.toInt()
+        if (lba <= previous || lba > 450000) return false
+        previous = lba
+    }
+    return true
+}
+
 /** Inline evidence describes one lane only; neither field is a recovery matrix.
  * A missing dimension is represented by zero and is never sufficient for repair. */
 internal class CtdbDirectEntry(

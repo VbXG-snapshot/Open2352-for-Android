@@ -23,6 +23,8 @@ internal val fixtureService = java.net.URI("https://db.fixture.invalid/")
 internal val fixtureIdentity = CtdbService.injected(fixtureService)
 internal fun fixtureChoice(previous: CtdbLocalChoices) = CtdbDirectChoice.confirmed(previous, fixtureIdentity)
 internal fun consent() = CtdbDirectAccess(1, fixtureService, recoveryAllowed = true) { true }
+internal fun unconfiguredRepository() = CtdbLookupRepository(
+    CtdbDirectClient(CtdbDirectTransport.readOnly(null, true) { error("no endpoint") }))
 internal fun failure(kind: Kind, block: () -> Unit): CtdbDirectException =
     assertThrows(CtdbDirectException::class.java, block).also { assertEquals(kind, it.kind) }
 

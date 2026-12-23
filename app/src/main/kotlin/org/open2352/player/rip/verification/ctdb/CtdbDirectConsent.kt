@@ -36,16 +36,18 @@ internal class CtdbDirectConsent(
     // Only for an independently established session (e.g. the offline test transport).
     val trustedSession: (DiscSnapshot) -> Boolean = { false },
     // The application explicitly supplies a worker independent of prefetch and queued enables.
-    private val revokeIo: Executor = Executor { it.run() }
+    private val revokeIo: Executor = Executor { it.run() },
+    private val platformAllowed: () -> Boolean = { true }
 ) {
     companion object {
-        val available get() = CtdbDirectTransport.production.lookupAllowed
+        val available get() = CtdbBuild.client.service != null
         private var instance: CtdbDirectConsent? = null
         @Synchronized fun shared(context: Context): CtdbDirectConsent {
             val app = context.applicationContext
             return instance ?: CtdbDirectConsent({ app.noBackupFilesDir }, available,
                 CtdbDirectPolicy.directRecoveryDownloadAllowed, CtdbLookupRepository(),
-                Executors.newSingleThreadExecutor(), revokeIo = Executors.newSingleThreadExecutor()).also { instance = it }
+                Executors.newSingleThreadExecutor(), revokeIo = Executors.newSingleThreadExecutor(),
+                platformAllowed = { !CtdbBuild.permissionRequired(app) }).also { instance = it }
         }
     }
 
@@ -226,7 +228,9 @@ internal class CtdbDirectConsent(
         return next
     }
 
-    fun access(): CtdbDirectAccess? = token?.takeIf { it.revision == choice?.revision }
+    fun access(): CtdbDirectAccess? = token?.takeIf {
+        it.revision == choice?.revision && (!it.service.testService || platformAllowed())
+    }
 
     /** Worker-only, with a live, freshly verified lease. Never use current media for a job. */
     fun accessFor(lease: VerificationJobStore.Lease): CtdbDirectAccess? {

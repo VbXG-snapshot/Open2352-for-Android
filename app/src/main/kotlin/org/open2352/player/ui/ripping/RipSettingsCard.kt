@@ -8,6 +8,7 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import org.open2352.player.R
+import org.open2352.player.rip.verification.ctdb.CtdbBuild
 import org.open2352.player.rip.verification.ctdb.CtdbDirectChoice
 import org.open2352.player.rip.verification.ctdb.CtdbLocalChoices
 import org.open2352.player.ui.Fonts
@@ -229,7 +230,8 @@ class RipSettingsCard(
     private fun directNotice(message: Int): String {
         val scope = if (directDownloadAvailable) R.string.rip_ctdb_direct_download else R.string.rip_ctdb_direct_lookup_only
         val target = requireNotNull(directService)
-        return context.getString(message, context.getString(scope), target.origin.toASCIIString(), target.operator,
+        val warning = if (target.testService) context.getString(R.string.rip_ctdb_lan_warning) else ""
+        return warning + context.getString(message, context.getString(scope), target.origin.toASCIIString(), target.operator,
             target.protocol.toString())
     }
 
@@ -269,6 +271,12 @@ class RipSettingsCard(
     private fun commitDraft(then: (RipOptions) -> Unit) {
         if (disposed || closing || !apply.isEnabled || !host.isPresented(scrim) || commits?.revoking == true) return
         val next = readDraft()
+        if (next.ctdbDirect?.service?.testService == true && CtdbBuild.permissionRequired(context)) {
+            // Never replay Apply or Start from a permission callback after a media or activity change.
+            direct.error = context.getString(R.string.rip_ctdb_lan_permission)
+            CtdbBuild.requestPermission(context)
+            return
+        }
         setActionsEnabled(false)
         errorField.error = null
         if (commits != null && (next.ctdbDirect != null || !commits.cleanOffline())) {

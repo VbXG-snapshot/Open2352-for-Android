@@ -131,7 +131,8 @@ internal class CtdbDirectWorkflow(
             for (ref in refs) {
                 active.checkActive()
                 ref.entry.profileNote?.let { notes.add("记录 ${ref.recordId} · $it") }
-                if (matches.isNotEmpty() || ref.entry.confidence < 2 || !CtdbParity.supports(ref.xmlStride, ref.npar)) continue
+                if (access.service.testService || matches.isNotEmpty() || ref.entry.confidence < 2 ||
+                    !CtdbParity.supports(ref.xmlStride, ref.npar)) continue
                 val locator = ref.locator ?: continue
                 if (consent.downloadEnabled) {
                     // Keep the recovery policy probe separate from purely local syndrome evidence.
